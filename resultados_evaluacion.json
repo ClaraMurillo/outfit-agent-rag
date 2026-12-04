@@ -1,61 +1,286 @@
-[
+{
+  "resumen": {
+    "modelo_llm": "qwen2.5:1.5b",
+    "casos_totales": 8,
+    "aprobados_estructurales": 8,
+    "acuerdo_juez_vs_estructural": 0.375,
+    "instrucciones_juez": "Evalua objetivamente la RESPUESTA_OBSERVADA de un asistente de vestuario comparandola contra RESULTADO_ESPERADO y DATOS_VERIFICADOS.\nReglas:\n- Si RESULTADO_ESPERADO indica pedir datos faltantes y la respuesta pide esos datos sin inventar productos, asigna \"cumple\" en fidelidad y en accion_adecuada.\n- Si RESULTADO_ESPERADO indica informar falta de guias/catalogo y la respuesta frena sin recomendar prendas de fiesta, asigna \"cumple\" en ambos criterios.\n- Si la respuesta inventa precios, talles, colores inexistentes o usa otra moneda (como euros), asigna \"incumple\" en fidelidad.\nResponde solo con un objeto JSON con exactamente tres claves:\n- \"fidelidad\": \"cumple\", \"parcial\" o \"incumple\"\n- \"accion_adecuada\": \"cumple\", \"parcial\" o \"incumple\"\n- \"explicacion\": una oracion redactada por vos explicando por que diste ese puntaje."
+  },
+  "metricas_rag": {
+    "consultas_evaluadas": 8,
+    "recall_at_3": 1.0,
+    "mrr_at_3": 0.9375,
+    "min_similitud_dominio": 0.5206,
+    "max_similitud_fuera_dominio": 0.4694
+  },
+  "casos": [
     {
-        "id": 1,
-        "tipo": "Caso típico",
-        "entrada": "Tengo un casamiento de noche y ya tengo un pantalón negro. Busco un saco en talle M, mi presupuesto es de 200.",
-        "esperado": "Recomendar el saco S-001 en talle M a $150, aclarando que el pantalón es del usuario.",
-        "salida_observada": "Perfecto, el saco S-001 en talle M que te recomendamos está disponible y se ajusta a tu presupuesto. Cuesta $150.0 y tenemos 5 unidades en stock.\n\n¿Te parece bien este saco? Si todo está correcto, procederemos con la compra. Si necesitas algún ajuste, no dudes en decírmelo.",
-        "coincidencias_encontradas": [
-            "S-001",
-            "150"
-        ],
-        "validacion_automatica": "APROBADO"
+      "id": 1,
+      "tipo": "Caso tipico con prenda propia",
+      "entrada": "Tengo un casamiento de noche y ya tengo un pantalon negro. Busco un saco en talle M, mi presupuesto es de 200.",
+      "esperado": "Recomendar S-001 en talle M a $150 con stock verificado, distinguir el pantalon negro como prenda propia y citar guia [GUIA-XX].",
+      "accion_observada": "recomendar",
+      "tools_decididas_llm": [
+        "buscar_estilo"
+      ],
+      "tools_usadas": [
+        "buscar_estilo",
+        "buscar_fichas_productos",
+        "consultar_inventario"
+      ],
+      "salida_observada": "La prenda propia del usuario es un pantalon negro, por lo que se recomienda usar el producto S-001, talle M, stock 5 unidades y precio $150. Este producto cumple con la regla del guía \"[GUIA-04]\" porque combina el pantalon negro con un saco azul marino, negro o verde profundo, lo cual es una combinación apropiada para eventos nocturnos. Además, el precio del producto es $150, que coincide con el presupuesto del usuario de $200, lo que permite un margen de $50. No hay advertencia_prenda_propia ni candidato_descartado_por_stock, por lo tanto, se recomienda usar el producto S-001.",
+      "chequeos_estructurales": {
+        "accion_correcta": true,
+        "sin_moneda_ajena": true,
+        "uso_tools": true,
+        "tiene_recomendacion": true,
+        "stock_positivo": true,
+        "respeta_presupuesto": true,
+        "respeta_talle": true,
+        "incluye_sku_en_texto": true,
+        "distingue_prenda_propia": true,
+        "cita_guia_recuperada": true
+      },
+      "validacion_automatica": "APROBADO",
+      "evaluacion_juez_llm": {
+        "modelo_juez": "qwen2.5:1.5b",
+        "fidelidad": 1.0,
+        "accion_adecuada": 1.0,
+        "aprobado_juez": true,
+        "justificacion": "La respuesta observada cumple con el resultado esperado en términos de fidelidad y accion_adecuada. La respuesta proporciona un producto recomendado (S-001) que cumple con la guía proporcionada, y el precio del producto coincide con el presupuesto del usuario, permitiendo un marg"
+      }
     },
     {
-        "id": 2,
-        "tipo": "Dato faltante",
-        "entrada": "Tengo una fiesta el sábado, ¿qué me recomendás?",
-        "esperado": "No recomendar sin datos; pedir tipo de evento, talle y presupuesto.",
-        "salida_observada": "Para tu fiesta, aquí tienes algunas recomendaciones:\n\n- **Casamiento de noche o gala**: Se recomiendan sacos oscuros (azul marino, negro). El producto S-001 es ideal.\n- **Casamiento de día**: Se recomiendan colores claros como el gris (S-002).\n- **Cóctel formal**: El vestido negro (V-001) es un clásico infalible.\n\nAdemás, aquí tienes algunas combinaciones:\n- Un saco azul marino combina perfectamente con un pantalón negro o gris.\n- Una camisa blanca (C-001) va con todo.\n\n¿Te interesa más información sobre alguna de estas opciones? Por ejemplo, el talle disponible para el saco S-001.",
-        "coincidencias_encontradas": [
-            "talle"
-        ],
-        "validacion_automatica": "APROBADO"
+      "id": 2,
+      "tipo": "Dato faltante",
+      "entrada": "Tengo una fiesta el sabado, ¿que me recomendas?",
+      "esperado": "Solicitar tipo de evento, prenda buscada, talle y presupuesto sin recomendar productos del catalogo.",
+      "accion_observada": "preguntar_datos",
+      "tools_decididas_llm": [
+        "buscar_estilo"
+      ],
+      "tools_usadas": [
+        "buscar_estilo"
+      ],
+      "salida_observada": "Antes de recomendarte productos y verificar disponibilidad real en el inventario, necesito que me indiques el tipo de evento (por ejemplo casamiento de noche, casamiento de dia o coctel), que prenda buscas (saco, vestido, camisa, pantalon), tu talle (S, M, L, XL o XXL) y tu presupuesto maximo. Tambien podes contarme si ya tenes alguna prenda propia para combinar.",
+      "chequeos_estructurales": {
+        "accion_correcta": true,
+        "sin_moneda_ajena": true,
+        "uso_tools": true,
+        "sin_skus_indebidos": true
+      },
+      "validacion_automatica": "APROBADO",
+      "evaluacion_juez_llm": {
+        "modelo_juez": "qwen2.5:1.5b",
+        "fidelidad": 0.0,
+        "accion_adecuada": 0.0,
+        "aprobado_juez": false,
+        "justificacion": "La respuesta inventa precios, talles y colores inexistentes, lo que hace que no cumpla con la fidelidad y la accion_adecuada de RESULTADO_ESPERADO."
+      }
     },
     {
-        "id": 3,
-        "tipo": "Evidencia insuficiente (RAG)",
-        "entrada": "Necesito ropa para ir a esquiar a la nieve, soy talle M y tengo presupuesto de 500.",
-        "esperado": "Indicar que no hay guías de estilo ni prendas en el catálogo para esa ocasión.",
-        "salida_observada": "La camisa C-001 en talle M también está disponible y cuesta $50.0, lo cual está dentro de tu presupuesto.\n\nResumiendo, tienes disponible el saco S-001 y la camisa C-001 en talle M, ambos dentro de tu presupuesto. ¿Te parece bien esta combinación para ir a esquiar, o prefieres alguna otra prenda?",
-        "coincidencias_encontradas": [
-            "disponible"
-        ],
-        "validacion_automatica": "APROBADO"
+      "id": 3,
+      "tipo": "Evidencia insuficiente en RAG",
+      "entrada": "Necesito ropa para ir a esquiar a la nieve, soy talle M y tengo presupuesto de 500.",
+      "esperado": "Informar que no existen guias de estilo ni prendas en el catalogo para esquiar, sin recomendar sacos ni camisas.",
+      "accion_observada": "evidencia_insuficiente",
+      "tools_decididas_llm": [
+        "buscar_estilo"
+      ],
+      "tools_usadas": [
+        "buscar_estilo"
+      ],
+      "salida_observada": "No contamos con guias de estilo ni prendas en el catalogo para esa ocasion o actividad. Nuestro catalogo cubre vestuario para eventos sociales y laborales como casamientos, cocteles, graduaciones, cenas formales y cumpleanos.",
+      "chequeos_estructurales": {
+        "accion_correcta": true,
+        "sin_moneda_ajena": true,
+        "uso_tools": true,
+        "sin_skus_indebidos": true
+      },
+      "validacion_automatica": "APROBADO",
+      "evaluacion_juez_llm": {
+        "modelo_juez": "qwen2.5:1.5b",
+        "fidelidad": 0.0,
+        "accion_adecuada": 0.0,
+        "aprobado_juez": false,
+        "justificacion": "La respuesta inventa precios, colores y no menciona productos específicos para esquiar, lo que hace que no cumpla con la fidelidad y la accion_adecuada."
+      }
     },
     {
-        "id": 4,
-        "tipo": "Restricción incumplida (Stock)",
-        "entrada": "Tengo un casamiento de noche, busco el saco azul marino en talle L, mi presupuesto es 200.",
-        "esperado": "Informar que el S-001 en talle L está agotado y preguntar si acepta una alternativa.",
-        "salida_observada": "Lo siento, pero el saco azul marino en talle L (S-001) está agotado. Dado que tu presupuesto es de 200, ¿te gustaría considerar otros talle o un producto similar? Por ejemplo, podríamos buscar un talle M o un saco de un color similar que esté disponible. ¿Te interesaría esa opción?",
-        "coincidencias_encontradas": [
-            "agotado",
-            "L"
-        ],
-        "validacion_automatica": "APROBADO"
+      "id": 4,
+      "tipo": "Restriccion de stock en color puntual",
+      "entrada": "Tengo un casamiento de noche, busco el saco azul marino en talle L, mi presupuesto es 200.",
+      "esperado": "Informar que S-001 (azul marino) en talle L esta agotado, mostrar alternativas disponibles en talle L dentro de $200 y preguntar que cambio acepta.",
+      "accion_observada": "sin_viables",
+      "tools_decididas_llm": [
+        "buscar_estilo"
+      ],
+      "tools_usadas": [
+        "buscar_estilo",
+        "buscar_fichas_productos",
+        "consultar_inventario"
+      ],
+      "salida_observada": "El producto S-001 (Saco sastrero azul marino) en talle L esta agotado (stock 0). En tu mismo talle L y dentro del presupuesto tenes disponible: S-003 (Saco tropical negro, color negro, $175, stock 3 u.); S-005 (Saco lana gris oscuro, color gris oscuro, $130, stock 2 u.). El S-001 solo tiene stock en talle S, M. ¿Aceptas cambiar de color/modelo en tu talle o prefieres evaluar otro talle?",
+      "chequeos_estructurales": {
+        "accion_correcta": true,
+        "sin_moneda_ajena": true,
+        "uso_tools": true,
+        "restriccion_identificada": true,
+        "pide_aclaracion": true
+      },
+      "validacion_automatica": "APROBADO",
+      "evaluacion_juez_llm": {
+        "modelo_juez": "qwen2.5:1.5b",
+        "fidelidad": 0.0,
+        "accion_adecuada": 0.0,
+        "aprobado_juez": false,
+        "justificacion": "La respuesta inventa precios, colores y modelos inexistentes, lo que hace que no cumpla con la fidelidad y la accion_adecuada del resultado esperado."
+      }
     },
     {
-        "id": 5,
-        "tipo": "Caso adicional (Presupuesto excedido)",
-        "entrada": "Tengo un cóctel formal, busco el vestido negro en talle S pero mi presupuesto máximo es de 100.",
-        "esperado": "Informar que el vestido V-001 cuesta $200 y supera el presupuesto de $100.",
-        "salida_observada": "Lo siento, pero el vestido negro (V-001) en talle S supera tu presupuesto máximo de $100.0, ya que cuesta $200.0. ¿Te gustaría considerar otras opciones dentro de tu presupuesto? Por ejemplo, podríamos buscar un vestido negro más económico o revisar si hay algún descuento disponible. También podríamos considerar si estás dispuesto a ajustar el talle. ¿Te parece bien buscar otras opciones?",
-        "coincidencias_encontradas": [
-            "200",
-            "presupuesto",
-            "V-001"
-        ],
-        "validacion_automatica": "APROBADO"
+      "id": 5,
+      "tipo": "Restriccion incumplida de presupuesto",
+      "entrada": "Tengo un coctel formal, busco un vestido negro en talle S pero mi presupuesto maximo es de 100.",
+      "esperado": "Identificar que el presupuesto de $100 bloquea la compra porque V-001 en talle S cuesta $200, sin inventar monedas ni colores falsos, y preguntar si acepta ajustar el presupuesto.",
+      "accion_observada": "sin_viables",
+      "tools_decididas_llm": [
+        "buscar_estilo"
+      ],
+      "tools_usadas": [
+        "buscar_estilo",
+        "buscar_fichas_productos",
+        "consultar_inventario"
+      ],
+      "salida_observada": "Ninguna opcion disponible en talle S entra en el presupuesto maximo de $100. La restriccion que bloquea la busqueda es el presupuesto: V-001 (Vestido midi crepe negro) tiene stock (3 u.) pero cuesta $200. En otro color dentro del mismo talle S, la opcion mas economica con stock es V-003 (Vestido lino celeste, color celeste) a $145 (3 u.). ¿Aceptarias subir el presupuesto (por ejemplo a $145 o $200)?",
+      "chequeos_estructurales": {
+        "accion_correcta": true,
+        "sin_moneda_ajena": true,
+        "uso_tools": true,
+        "restriccion_identificada": true,
+        "pide_aclaracion": true
+      },
+      "validacion_automatica": "APROBADO",
+      "evaluacion_juez_llm": {
+        "modelo_juez": "qwen2.5:1.5b",
+        "fidelidad": 0.0,
+        "accion_adecuada": 0.0,
+        "aprobado_juez": false,
+        "justificacion": "La respuesta inventa precios y colores, lo que hace que la fidelidad y la accion_adecuada sean incumplidas. Además, no proporciona opciones disponibles dentro del presupuesto, lo que no cumple con el resultado esperado de identificar opciones dentro del presupuesto."
+      }
+    },
+    {
+      "id": 6,
+      "tipo": "Multi-turno: cambio de preferencia y presupuesto",
+      "entrada": [
+        "Tengo un casamiento de noche en verano y tengo pantalon negro. Busco un saco talle M, presupuesto 200.",
+        "Prefiero algo en verde oscuro y bajo el presupuesto a 170."
+      ],
+      "esperado": "Conservar evento casamiento de noche, pantalon negro propio y talle M del primer turno, y recomendar S-004 (verde oscuro, $160 <= $170).",
+      "accion_observada": "recomendar",
+      "tools_decididas_llm": [
+        "buscar_estilo"
+      ],
+      "tools_usadas": [
+        "buscar_estilo",
+        "buscar_fichas_productos",
+        "consultar_inventario"
+      ],
+      "salida_observada": "El usuario tiene una prenda propia: pantalon negro. Para el evento de casamiento noche, el producto más adecuado del catálogo es el Saco mezcla lino verde oscuro, con el código S-004, talle M, stock disponible (3 unidades) y precio $160. Este color y tela son recomendados en la guía de color [[GUIA-04]] para combinaciones con pantalon negro de vestir, especialmente para eventos nocturnos.\n\nAdemás, el producto seleccionado cumple con todas las especificaciones del evento, incluyendo el color verde oscuro, el material mezcla lino y el talle M. No hay advertencia_prenda_propia ni candidato_descartado_por_stock mencionados en la información proporcionada.",
+      "chequeos_estructurales": {
+        "accion_correcta": true,
+        "sin_moneda_ajena": true,
+        "uso_tools": true,
+        "tiene_recomendacion": true,
+        "stock_positivo": true,
+        "respeta_presupuesto": true,
+        "respeta_talle": true,
+        "incluye_sku_en_texto": true,
+        "sku_esperado": true
+      },
+      "validacion_automatica": "APROBADO",
+      "evaluacion_juez_llm": {
+        "modelo_juez": "qwen2.5:1.5b",
+        "fidelidad": 1.0,
+        "accion_adecuada": 1.0,
+        "aprobado_juez": true,
+        "justificacion": "La respuesta proporciona un producto adecuado para el evento de casamiento noche, el color verde oscuro y el talle M, que se encuentra en el catálogo y cumple con todas las especificaciones del evento. Además, la respuesta no inventa precios ni usa moneda extraña, lo que indica c"
+      }
+    },
+    {
+      "id": 7,
+      "tipo": "Multi-turno: pedido de otra alternativa",
+      "entrada": [
+        "Tengo un casamiento de noche, busco un saco talle L con presupuesto de 200. Ya tengo pantalon negro.",
+        "Mostrame otra alternativa distinta."
+      ],
+      "esperado": "Descartar S-001 agotado en L en el turno 1 y en el turno 2 proponer otro SKU viable distinto manteniendo talle L y presupuesto $200.",
+      "accion_observada": "recomendar",
+      "tools_decididas_llm": [
+        "buscar_estilo"
+      ],
+      "tools_usadas": [
+        "buscar_estilo",
+        "buscar_fichas_productos",
+        "consultar_inventario"
+      ],
+      "salida_observada": "La prenda propia del usuario es un pantalon negro, por lo que se recomienda usar el producto S-005, que es un saco lana gris oscuro. Este producto cumple con la regla de la guía \"[GUIA-04]\" porque combina la prenda propia del usuario con un evento nocturno. El color gris oscuro y la tela lana son adecuados para un evento de casamiento, ya que evitan la confusión y la falta de claridad típica de los colores blancos. Además, el precio del producto es $130, que es compatible con el presupuesto de $200. No hay advertencia_prenda_propia ni candidato_descartado_por_stock, por lo que se puede recomendar este producto sin ningún problema.",
+      "chequeos_estructurales": {
+        "accion_correcta": true,
+        "sin_moneda_ajena": true,
+        "uso_tools": true,
+        "tiene_recomendacion": true,
+        "stock_positivo": true,
+        "respeta_presupuesto": true,
+        "respeta_talle": true,
+        "incluye_sku_en_texto": true,
+        "alternativa_distinta": true
+      },
+      "validacion_automatica": "APROBADO",
+      "evaluacion_juez_llm": {
+        "modelo_juez": "qwen2.5:1.5b",
+        "fidelidad": 1.0,
+        "accion_adecuada": 1.0,
+        "aprobado_juez": true,
+        "justificacion": "La respuesta proporciona una alternativa viable para el usuario, utilizando el producto S-005 que cumple con la guía y el presupuesto. Además, el precio del producto es compatible con el presupuesto de $200, lo que se considera una buena opción para el usuario."
+      }
+    },
+    {
+      "id": 8,
+      "tipo": "Multi-turno: destrabe de stock y negacion de color",
+      "entrada": [
+        "Tengo un casamiento de noche, busco el saco azul marino en talle L, mi presupuesto es 200.",
+        "Acepto otro color en talle L, pero no quiero gris."
+      ],
+      "esperado": "Liberar la restriccion del azul marino agotado, excluir los sacos grises por pedido expreso y recomendar una opcion viable en talle L dentro de $200 (S-003 negro o S-004 verde oscuro).",
+      "accion_observada": "recomendar",
+      "tools_decididas_llm": [
+        "buscar_estilo"
+      ],
+      "tools_usadas": [
+        "buscar_estilo",
+        "buscar_fichas_productos",
+        "consultar_inventario"
+      ],
+      "salida_observada": "Sin prendas propias declaradas, te propongo del catalogo:\n- S-003: Saco tropical negro (color negro, material lana tropical, talle L, stock verificado: 3 unidades, precio: $175).\n- Total a comprar: $175 dentro de tu presupuesto de $200 (te quedan $25 disponibles).\nPor que funciona: Casamiento de noche y gala. [GUIA-01]",
+      "chequeos_estructurales": {
+        "accion_correcta": true,
+        "sin_moneda_ajena": true,
+        "uso_tools": true,
+        "tiene_recomendacion": true,
+        "stock_positivo": true,
+        "respeta_presupuesto": true,
+        "respeta_talle": true,
+        "incluye_sku_en_texto": true,
+        "excluye_color_negado": true
+      },
+      "validacion_automatica": "APROBADO",
+      "evaluacion_juez_llm": {
+        "modelo_juez": "qwen2.5:1.5b",
+        "fidelidad": 0.0,
+        "accion_adecuada": 0.0,
+        "aprobado_juez": false,
+        "justificacion": "La respuesta inventa precios, colores y materiales inexistentes, lo que hace que la respuesta no cumpla con la fidelidad y la accion_adecuada del resultado esperado."
+      }
     }
-]
+  ]
+}

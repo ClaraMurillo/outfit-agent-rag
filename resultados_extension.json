@@ -1,0 +1,95 @@
+{
+  "comparacion_rankings": {
+    "consultas_evaluadas": 20,
+    "semantica_pura": {
+      "ndcg_at_3": 0.6846,
+      "tasa_top1_viable": 0.8
+    },
+    "compatibilidad_ml_con_stock": {
+      "ndcg_at_3": 0.9748,
+      "tasa_top1_viable": 1.0
+    },
+    "correlacion_kendall_tau_promedio": 0.3524
+  },
+  "explicabilidad_ml": {
+    "importancia_global_coeficientes": {
+      "coincide_ocasion": 2.6251,
+      "coincide_temporada": 1.0257,
+      "combina_color_propia": 0.4914,
+      "formalidad_acorde": 0.6745,
+      "ajuste_presupuesto": 1.8327,
+      "similitud_semantica": 0.2022
+    },
+    "importancia_permutacion_roc_auc": {
+      "coincide_ocasion": 0.2809,
+      "coincide_temporada": 0.0403,
+      "combina_color_propia": 0.0053,
+      "formalidad_acorde": 0.0346,
+      "ajuste_presupuesto": 0.1346,
+      "similitud_semantica": 0.0027
+    },
+    "metricas_test_clasificador": {
+      "accuracy": 0.9167,
+      "precision": 0.8846,
+      "recall": 0.92,
+      "f1": 0.902,
+      "roc_auc": 0.9531,
+      "matriz_confusion": [
+        [
+          64,
+          6
+        ],
+        [
+          4,
+          46
+        ]
+      ]
+    },
+    "explicacion_local_ejemplo": {
+      "producto": "S-001 (Saco sastrero azul marino, talle M, $150)",
+      "pedido": {
+        "evento": "casamiento_noche",
+        "estacion": "verano",
+        "presupuesto": 200.0,
+        "prendas_propias": [
+          "pantalon negro"
+        ]
+      },
+      "probabilidad_compatibilidad": 0.9824,
+      "valores_features": {
+        "coincide_ocasion": 1.0,
+        "coincide_temporada": 1.0,
+        "combina_color_propia": 0.95,
+        "formalidad_acorde": 1.0,
+        "ajuste_presupuesto": 0.8125,
+        "similitud_semantica": 0.68
+      },
+      "aporte_log_odds_por_feature": {
+        "coincide_ocasion": 1.8302,
+        "coincide_temporada": 0.7574,
+        "combina_color_propia": 0.7786,
+        "formalidad_acorde": 0.5974,
+        "ajuste_presupuesto": 1.0947,
+        "similitud_semantica": 0.1137
+      }
+    }
+  },
+  "fairness_talles": {
+    "atributo_sensible": "grupo_talle (S-M-L vs XL-XXL)",
+    "herramienta": "fairlearn.metrics.MetricFrame",
+    "resultados_por_grupo": {
+      "Estandar (S-M-L)": {
+        "consultas_evaluadas": 18,
+        "tasa_cobertura_viable": 1.0,
+        "precio_promedio_minimo": 106.67
+      },
+      "Grande (XL-XXL)": {
+        "consultas_evaluadas": 12,
+        "tasa_cobertura_viable": 0.25,
+        "precio_promedio_minimo": 157.67
+      }
+    },
+    "brecha_cobertura_entre_grupos": 0.75,
+    "conclusion": "Los talles XL y XXL presentan menor tasa de cobertura viable y precios minimos mas altos debido al menor stock cargado por variante y al recargo de precio en talles grandes."
+  }
+}

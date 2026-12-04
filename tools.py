@@ -1,68 +1,163 @@
+import json
+import os
 import sqlite3
+from functools import lru_cache
+from pathlib import Path
+
+from dotenv import load_dotenv
+from langchain_chroma import Chroma
 from langchain_core.tools import tool
-from langchain_community.document_loaders import TextLoader
-from langchain_community.vectorstores import Chroma
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-# --- 1. Inicialización del RAG ---
-def inicializar_rag():
-    # Cargamos el texto simulado que creaste en el paso anterior
-    loader = TextLoader("data/guias_estilo.txt", encoding="utf-8")
-    docs = loader.load()
-    
-    # Dividimos el texto en fragmentos (chunks)
-    text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
-    splits = text_splitter.split_documents(docs)
-    
-    # Vectorizamos y guardamos en una base Chroma local
-    embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
-    vectorstore = Chroma.from_documents(
-        documents=splits, 
-        embedding=embeddings, 
-        persist_directory="./data/chroma_db"
+
+load_dotenv()
+
+BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
+DB_PATH = DATA_DIR / "catalogo.db"
+CHROMA_DIR = DATA_DIR / "chroma_db"
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
+RAG_MIN_SIMILARITY = float(os.getenv("RAG_MIN_SIMILARITY", "0.50"))
+
+
+@lru_cache(maxsize=1)
+def _get_embeddings() -> HuggingFaceEmbeddings:
+    return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
+
+
+def _verificar_inicializacion() -> None:
+    if not DB_PATH.exists() or not CHROMA_DIR.exists():
+        raise RuntimeError(
+            "Faltan los datos locales en 'data/'. Ejecuta primero: python init_db.py"
+        )
+
+
+@lru_cache(maxsize=2)
+def _get_vectorstore(collection_name: str) -> Chroma:
+    _verificar_inicializacion()
+    return Chroma(
+        collection_name=collection_name,
+        embedding_function=_get_embeddings(),
+        persist_directory=str(CHROMA_DIR),
+        collection_metadata={"hnsw:space": "cosine"},
     )
-    return vectorstore.as_retriever(search_kwargs={"k": 2})
 
-retriever = inicializar_rag()
 
-# --- 2. Herramientas para el Agente ---
+def recuperar_guias(consulta: str, k: int = 3, umbral: float | None = None) -> tuple[list[dict], float]:
+    umbral_uso = RAG_MIN_SIMILARITY if umbral is None else umbral
+    vs = _get_vectorstore("guias_estilo")
+    pares = vs.similarity_search_with_score(consulta, k=k)
+    if not pares:
+        return [], 0.0
+
+    resultados = []
+    scores = []
+    for doc, dist in pares:
+        sim = round(1.0 - float(dist), 4)
+        scores.append(sim)
+        if sim >= umbral_uso:
+            resultados.append(
+                {
+                    "guia_id": doc.metadata.get("guia_id", ""),
+                    "titulo": doc.metadata.get("titulo", ""),
+                    "similitud": sim,
+                    "texto": doc.page_content,
+                }
+            )
+    return resultados, (max(scores) if scores else 0.0)
+
+
+def recuperar_fichas_productos(consulta: str, tipo_prenda: str = "", k: int = 8) -> list[dict]:
+    vs = _get_vectorstore("fichas_productos")
+    filtro = {"tipo": tipo_prenda.lower().strip()} if tipo_prenda else None
+    pares = vs.similarity_search_with_score(consulta, k=k, filter=filtro)
+    salida = []
+    for doc, dist in pares:
+        sim = round(1.0 - float(dist), 4)
+        meta = dict(doc.metadata)
+        meta["similitud_semantica"] = sim
+        meta["ficha"] = doc.page_content
+        salida.append(meta)
+    return salida
+
+
+def consultar_sqlite(
+    tipo_prenda: str = "",
+    talle: str = "",
+    presupuesto_maximo: float = 0.0,
+    id_producto: str = "",
+) -> list[dict]:
+    _verificar_inicializacion()
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+
+    condiciones = []
+    params = []
+    if id_producto:
+        condiciones.append("id_producto = ?")
+        params.append(id_producto.upper().strip())
+    if tipo_prenda:
+        condiciones.append("tipo = ?")
+        params.append(tipo_prenda.lower().strip())
+    if talle:
+        condiciones.append("talle = ?")
+        params.append(talle.upper().strip())
+
+    where_sql = ("WHERE " + " AND ".join(condiciones)) if condiciones else ""
+    cursor.execute(f"SELECT * FROM inventario {where_sql} ORDER BY precio ASC", params)
+    filas = [dict(r) for r in cursor.fetchall()]
+    conn.close()
+
+    for f in filas:
+        en_stock = int(f["stock"]) > 0
+        en_presupuesto = (presupuesto_maximo <= 0) or (float(f["precio"]) <= float(presupuesto_maximo))
+        f["viable"] = bool(en_stock and en_presupuesto)
+        if not en_stock:
+            f["estado"] = "agotado"
+        elif not en_presupuesto:
+            f["estado"] = "excede_presupuesto"
+        else:
+            f["estado"] = "viable"
+    return filas
+
 
 @tool
 def buscar_estilo(query: str) -> str:
-    """Útil para buscar consejos de estilo y códigos de prendas apropiadas para un evento (ej. casamiento, cóctel)."""
-    docs = retriever.invoke(query)
-    if not docs:
-        return "No se encontraron guías de estilo para esta consulta."
-    return "\n".join([d.page_content for d in docs])
+    """Recupera guias de estilo pertinentes para un evento y devuelve sus codigos [GUIA-XX]."""
+    guias, max_sim = recuperar_guias(query, k=3)
+    if not guias:
+        return f"SIN_EVIDENCIA_SUFICIENTE (max_similitud={max_sim:.3f})"
+    return "\n".join(
+        f"[{g['guia_id']}] {g['titulo']} (sim={g['similitud']}): {g['texto']}" for g in guias
+    )
+
 
 @tool
-def consultar_inventario(id_producto: str, talle: str, presupuesto_maximo: float) -> str:
-    """Verifica el stock, el talle y el precio de un producto en la base de datos SQL."""
-    conn = sqlite3.connect("data/catalogo.db")
-    cursor = conn.cursor()
-    
-    # El talle debe estar en mayúsculas (S, M, L) según nuestra DB
-    talle = talle.upper()
-    
-    cursor.execute('''
-        SELECT precio, stock FROM inventario 
-        WHERE id_producto = ? AND talle = ?
-    ''', (id_producto, talle))
-    
-    resultado = cursor.fetchone()
-    conn.close()
-    
-    if not resultado:
-        return f"El producto {id_producto} no existe o no se fabrica en talle {talle}."
-        
-    precio, stock = resultado
-    
-    if stock <= 0:
-        return f"RESTRICCIÓN INCUMPLIDA: El producto {id_producto} en talle {talle} está AGOTADO."
-    if presupuesto_maximo > 0 and precio > presupuesto_maximo:
-        return f"RESTRICCIÓN INCUMPLIDA: El producto {id_producto} cuesta ${precio}, superando el presupuesto de ${presupuesto_maximo}."
-        
-    return f"VIABLE: El producto {id_producto} en talle {talle} está disponible. Cuesta ${precio}. Stock: {stock} unidades."
+def buscar_fichas_productos(query: str, tipo_prenda: str = "") -> str:
+    """Busca fichas de productos del catalogo en la base vectorial segun ocasion, color o tela."""
+    fichas = recuperar_fichas_productos(query, tipo_prenda=tipo_prenda, k=6)
+    if not fichas:
+        return "SIN_PRODUCTOS_CANDIDATOS"
+    return json.dumps(fichas, ensure_ascii=False)
 
-# Lista de herramientas para pasárselas a LangGraph en el siguiente paso
-tools = [buscar_estilo, consultar_inventario]
+
+@tool
+def consultar_inventario(
+    id_producto: str = "",
+    tipo_prenda: str = "",
+    talle: str = "",
+    presupuesto_maximo: float = 0.0,
+) -> str:
+    """Consulta stock, talle y precio en la base SQLite por id_producto o por tipo_prenda."""
+    filas = consultar_sqlite(
+        tipo_prenda=tipo_prenda,
+        talle=talle,
+        presupuesto_maximo=presupuesto_maximo,
+        id_producto=id_producto,
+    )
+    if not filas:
+        return "SIN_REGISTROS_EN_INVENTARIO"
+    return json.dumps(filas, ensure_ascii=False)
+
+
+tools = [buscar_estilo, buscar_fichas_productos, consultar_inventario]
