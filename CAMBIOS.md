@@ -83,3 +83,47 @@ Rehicimos `evaluacion.py` con 7 casos (los 5 originales más 2 conversaciones de
 1. Métricas de recuperación del RAG (`Recall@3 = 1.00` y `MRR@3 = 0.9375`).
 2. Validación estructural sobre el estado y el texto final (acción ejecutada, ausencia total de códigos de producto cuando faltan datos o evidencia, stock mayor a cero, suma dentro del presupuesto, mención de prenda propia y citas válidas), logrando `7/7` casos aprobados reales.
 3. Un evaluador *LLM-as-a-judge* local corriendo sobre el mismo modelo de Ollama con salida JSON y rúbrica explícita, que comparamos manualmente caso por caso. En esa revisión manual vimos que el juez liviano (`qwen2.5:1.5b`) acertó en 6 de los 7 casos (`85.7%`), pero reprobó injustamente el Caso 2 porque interpretó que pedir talle y presupuesto era no responder, y en el Caso 5 copió literal el texto `"motivo breve"` del ejemplo de formato JSON. Dejamos ese hallazgo documentado porque muestra en la práctica por qué hay que calibrar y auditar a un juez LLM chico.
+
+---
+
+# Tercera iteración: conexión real de tools, validación de salida y separación asistente/juez
+
+## 10. Invocación completa de `@tool` y reutilización de `ToolMessage` en `agent.py`
+
+**Qué pasaba:**
+Al analizar el comportamiento del grafo con `ToolNode`, detectamos dos problemas: por un lado, el modelo liviano (`qwen2.5:1.5b`) solo invocaba `buscar_estilo` y frenaba antes de llamar a `buscar_fichas_productos` y `consultar_inventario`; por otro, `nodo_evaluar_decision` descartaba el contenido de los `ToolMessage` devueltos por `ToolNode` y volvía a ejecutar las consultas a ChromaDB y SQLite por separado.
+
+**Qué hicimos y por qué:**
+- En `nodo_agente_tools` calculamos y pasamos explícitamente `tools_pendientes` en el estado enviado al LLM, indicándole que no responda texto libre mientras queden herramientas pendientes. Con este ajuste, incluso `qwen2.5:1.5b` pasó a invocar las tres tools (`buscar_estilo`, `buscar_fichas_productos` y `consultar_inventario`) en los casos completos (1, 4, 5 y 6).
+- En `nodo_evaluar_decision` guardamos las salidas de cada `ToolMessage` en `salidas_tools` y parseamos directamente los JSON devueltos por `buscar_fichas_productos` y `consultar_inventario` (verificando coincidencia de `tipo` y `talle`), dejando las llamadas directas únicamente como respaldo determinista cuando el modelo omite alguna tool.
+
+## 11. Limpieza de citas, claves internas y talle obligatorio en `agent.py`
+
+**Qué pasaba:**
+Al auditar las salidas observadas en `resultados_evaluacion.json` aparecieron tres detalles finos:
+1. `_normalizar_citas_guia` generaba doble corchete (`[[GUIA-04]]`) cuando el LLM ya incluía corchetes en la cita.
+2. Al enviar `"advertencia_prenda_propia": null` y `"candidato_descartado_por_stock": null` en el JSON de hechos, el modelo copiaba literalmente esos nombres internos en la respuesta al usuario.
+3. En el Caso 7, la recomendación mencionaba el SKU `S-005` y el precio `$130`, pero omitía explicitar el talle (`L`) en el texto final.
+
+**Qué hicimos y por qué:**
+- Ajustamos el regex de `_normalizar_citas_guia` (`\[?\b(?:gu[ií]a|GUIA)[\s\-]*0?([1-8])\b\]?`) para evitar corchetes duplicados.
+- Omitimos del diccionario `hechos` las claves opcionales cuando son `None`, reescribimos el prompt en lenguaje natural y bloqueamos nombres internos (`advertencia_prenda`, `candidato_descartado`, `id_producto`) dentro de `_validar_salida_rigurosa`.
+- Sumamos la validación `talle_ok` en `nodo_generar_respuesta` para exigir que el talle disponible aparezca explícito en toda recomendación (activando el respaldo determinista si el LLM lo omite).
+
+## 12. Separación del modelo asistente y el modelo juez en `.env` y `evaluacion.py`
+
+**Qué pasaba:**
+En una notebook con 8 GB de RAM, correr `qwen2.5:1.5b` hace que el asistente responda rápido y sin trabar el equipo, pero usarlo también como *LLM-as-a-judge* producía muchos falsos negativos (`acuerdo_juez_vs_estructural = 0.25`, reprobando 6 de 8 casos correctos con motivos repetitivos). Al probar con `qwen2.5:3b`, el acuerdo del juez subió a `1.0` (`8/8`), demostrando que el cuello de botella estaba en el tamaño del juez.
+
+**Qué hicimos y por qué:**
+Separamos la configuración en dos variables de entorno en `.env` y `.env.example`:
+- `OLLAMA_MODEL=qwen2.5:1.5b` para el asistente conversacional (`agent.py` y `app.py`), priorizando velocidad y bajo consumo de memoria en equipos de 8 GB de RAM.
+- `OLLAMA_JUDGE_MODEL=qwen2.5:3b` para el evaluador en `evaluacion.py` (con fallback a `OLLAMA_MODEL` si no se define), registrando ambos modelos en el resumen de `resultados_evaluacion.json`. Además de mejorar la calibración del juez, evita evaluar un modelo con exactamente el mismo modelo.
+
+## 13. Ampliación del benchmark, extensión y sincronización del `README.md`
+
+**Qué pasaba:**
+El código ya incorporaba el Caso 8 multi-turno (destrabe de stock + negación de color) en `evaluacion.py` y 20 escenarios con `Kendall Tau` en `analisis_extension.py`, pero el `README.md` todavía reflejaba el diagrama viejo sin `ToolNode`, 7 casos de benchmark y 15 consultas de extensión.
+
+**Qué hicimos y por qué:**
+Sincronizamos `README.md` con la arquitectura real del grafo en `agent.py`, la tabla completa de 8 casos, las métricas actualizadas de la extensión (20 consultas: `NDCG@3` de `0.6846` en semántica pura vs. `0.9748` en ML + stock, `Kendall Tau = 0.3524`) y la auditoría manual de los veredictos del juez.

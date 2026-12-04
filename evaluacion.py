@@ -14,6 +14,7 @@ from tools import recuperar_guias
 load_dotenv()
 
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:latest")
+OLLAMA_JUDGE_MODEL = os.getenv("OLLAMA_JUDGE_MODEL", OLLAMA_MODEL)
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 
 
@@ -193,7 +194,7 @@ def juzgar_con_llm(juez_llm: ChatOllama, entrada: str, esperado: str, contexto: 
         fid = MAPA_PUNTAJE.get(fid_raw, 0.0)
         acc = MAPA_PUNTAJE.get(acc_raw, 0.0)
         return {
-            "modelo_juez": OLLAMA_MODEL,
+            "modelo_juez": OLLAMA_JUDGE_MODEL,
             "fidelidad": fid,
             "accion_adecuada": acc,
             "aprobado_juez": bool(fid >= 0.5 and acc >= 0.5),
@@ -201,7 +202,7 @@ def juzgar_con_llm(juez_llm: ChatOllama, entrada: str, esperado: str, contexto: 
         }
     except Exception as exc:
         return {
-            "modelo_juez": OLLAMA_MODEL,
+            "modelo_juez": OLLAMA_JUDGE_MODEL,
             "fidelidad": None,
             "accion_adecuada": None,
             "aprobado_juez": None,
@@ -270,7 +271,7 @@ def ejecutar_evaluacion() -> dict:
     print(f"RAG -> {metricas_rag}\n")
 
     juez_llm = ChatOllama(
-        model=OLLAMA_MODEL,
+        model=OLLAMA_JUDGE_MODEL,
         base_url=OLLAMA_BASE_URL,
         temperature=0,
         format="json",
@@ -351,6 +352,7 @@ def ejecutar_evaluacion() -> dict:
     reporte = {
         "resumen": {
             "modelo_llm": OLLAMA_MODEL,
+            "modelo_juez": OLLAMA_JUDGE_MODEL,
             "casos_totales": len(resultados_casos),
             "aprobados_estructurales": aprobados_auto,
             "acuerdo_juez_vs_estructural": acuerdo_juez_auto,

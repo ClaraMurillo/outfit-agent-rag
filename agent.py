@@ -345,6 +345,14 @@ def nodo_agente_tools(state: State) -> dict:
     msgs_turno = mensajes[idx_ini:]
     ultimo_human = next((m.content for m in reversed(mensajes) if isinstance(m, HumanMessage)), "")
 
+    ejecutadas = [m.name for m in msgs_turno if isinstance(m, ToolMessage)]
+    requeridas = (
+        ["buscar_estilo", "buscar_fichas_productos", "consultar_inventario"]
+        if _datos_completos(prefs)
+        else ["buscar_estilo"]
+    )
+    pendientes = [t for t in requeridas if t not in ejecutadas]
+
     resumen_estado = {
         "mensaje_usuario": ultimo_human,
         "evento": prefs.get("evento"),
@@ -355,15 +363,16 @@ def nodo_agente_tools(state: State) -> dict:
         "color_preferido": prefs.get("color_preferido"),
         "prendas_propias": propias,
         "datos_completos": _datos_completos(prefs),
+        "tools_pendientes": pendientes,
     }
 
     instrucciones = SystemMessage(
         content=(
-            "Sos el nodo agente del asistente de vestuario. Selecciona las tools necesarias:\n"
-            "1. Invoca 'buscar_estilo' pasando una consulta sobre el evento o actividad del usuario.\n"
-            "2. SOLO si datos_completos es true, invoca tambien 'buscar_fichas_productos' (con query y tipo_prenda) "
-            "y 'consultar_inventario' (con tipo_prenda, talle y presupuesto_maximo).\n"
-            "3. Si datos_completos es false o el evento es no_soportado, invoca UNICAMENTE 'buscar_estilo'."
+            "Sos el nodo agente del asistente de vestuario. Invoca UNICAMENTE las tools listadas en 'tools_pendientes'.\n"
+            "- 'buscar_estilo': pasa query con el evento o actividad del usuario.\n"
+            "- 'buscar_fichas_productos': pasa query y tipo_prenda.\n"
+            "- 'consultar_inventario': pasa tipo_prenda, talle y presupuesto_maximo.\n"
+            "No respondas con texto libre mientras haya tools_pendientes."
         )
     )
 
@@ -433,9 +442,12 @@ def nodo_evaluar_decision(state: State) -> dict:
     ultimo_human = next((m.content for m in reversed(mensajes[:idx_ini]) if isinstance(m, HumanMessage)), "")
 
     tools_usadas = []
+    salidas_tools: dict[str, str] = {}
     for m in msgs_turno:
-        if isinstance(m, ToolMessage) and m.name not in tools_usadas:
-            tools_usadas.append(m.name)
+        if isinstance(m, ToolMessage):
+            if m.name not in tools_usadas:
+                tools_usadas.append(m.name)
+            salidas_tools[m.name] = str(m.content)
 
     partes_q = [
         str(prefs.get("evento") or "").replace("_", " "),
@@ -491,19 +503,38 @@ def nodo_evaluar_decision(state: State) -> dict:
         ]
         if p
     )
-    if "buscar_fichas_productos" not in tools_usadas:
-        buscar_fichas_productos.invoke({"query": consulta_prod, "tipo_prenda": tipo})
-        tools_usadas.append("buscar_fichas_productos")
-    if "consultar_inventario" not in tools_usadas:
-        consultar_inventario.invoke(
-            {"tipo_prenda": tipo, "talle": talle, "presupuesto_maximo": presupuesto}
+    fichas = []
+    if "buscar_fichas_productos" in salidas_tools and salidas_tools["buscar_fichas_productos"].startswith("["):
+        try:
+            fichas = json.loads(salidas_tools["buscar_fichas_productos"])
+        except json.JSONDecodeError:
+            fichas = []
+    if not fichas:
+        raw_fichas = buscar_fichas_productos.invoke({"query": consulta_prod, "tipo_prenda": tipo})
+        if "buscar_fichas_productos" not in tools_usadas:
+            tools_usadas.append("buscar_fichas_productos")
+        fichas = (
+            json.loads(raw_fichas)
+            if str(raw_fichas).startswith("[")
+            else recuperar_fichas_productos(consulta_prod, tipo_prenda=tipo, k=10)
         )
-        tools_usadas.append("consultar_inventario")
-
-    fichas = recuperar_fichas_productos(consulta_prod, tipo_prenda=tipo, k=10)
     sem_por_id = {f["id_producto"]: f["similitud_semantica"] for f in fichas}
 
-    filas_talle = consultar_sqlite(tipo_prenda=tipo, talle=talle, presupuesto_maximo=presupuesto)
+    filas_talle = []
+    if "consultar_inventario" in salidas_tools and salidas_tools["consultar_inventario"].startswith("["):
+        try:
+            cand_sql = json.loads(salidas_tools["consultar_inventario"])
+            if cand_sql and all(f.get("tipo") == tipo and f.get("talle") == talle for f in cand_sql):
+                filas_talle = cand_sql
+        except json.JSONDecodeError:
+            filas_talle = []
+    if not filas_talle:
+        if "consultar_inventario" not in tools_usadas:
+            consultar_inventario.invoke(
+                {"tipo_prenda": tipo, "talle": talle, "presupuesto_maximo": presupuesto}
+            )
+            tools_usadas.append("consultar_inventario")
+        filas_talle = consultar_sqlite(tipo_prenda=tipo, talle=talle, presupuesto_maximo=presupuesto)
     consulta_sql = (
         f"SELECT id_producto, nombre, color, talle, precio, stock FROM inventario "
         f"WHERE tipo = '{tipo}' AND talle = '{talle}' ORDER BY precio ASC;"
@@ -705,7 +736,7 @@ def nodo_fuera_de_dominio(state: State) -> dict:
 
 
 def _normalizar_citas_guia(texto: str) -> str:
-    return re.sub(r"\b(?:gu[ií]a|GUIA)[\s\-]*0?([1-8])\b", r"[GUIA-0\1]", texto)
+    return re.sub(r"\[?\b(?:gu[ií]a|GUIA)[\s\-]*0?([1-8])\b\]?", r"[GUIA-0\1]", texto)
 
 
 def _validar_salida_rigurosa(
@@ -718,6 +749,8 @@ def _validar_salida_rigurosa(
 ) -> bool:
     low = texto.lower()
     if any(mon in low for mon in ("euro", "eur", "usd", "dolar", "dólar")):
+        return False
+    if any(k in low for k in ("advertencia_prenda", "candidato_descartado", "id_producto")):
         return False
 
     ids_en_texto = set(re.findall(r"\b[SCVPZA]-\d{3}\b", texto))
@@ -925,10 +958,13 @@ def nodo_generar_respuesta(state: State) -> dict:
             "total_pesos": int(reco["total"]),
             "presupuesto_pesos": int(reco["presupuesto"]),
             "margen_restante_pesos": int(reco["restante"]),
-            "candidato_descartado_por_stock": reco.get("descartado_top"),
-            "advertencia_prenda_propia": advertencia,
             "guias_respaldo": [{"codigo": g["guia_id"], "regla": g["texto"]} for g in guias[:2]],
         }
+        if reco.get("descartado_top"):
+            hechos["candidato_descartado_por_stock"] = reco["descartado_top"]
+        if advertencia:
+            hechos["advertencia_prenda_propia"] = advertencia
+
         sys_msg = SystemMessage(
             content=(
                 "Sos un asesor de vestuario rioplatense. Redacta la recomendacion en espanol usando SOLO los datos del JSON y signos $ (nunca euros).\n"
@@ -936,7 +972,7 @@ def nodo_generar_respuesta(state: State) -> dict:
                 "- Qué prenda es propia del usuario (si tiene) y qué producto es del catalogo.\n"
                 f"- El codigo exacto {p['id_producto']}, talle {p['talle']}, stock ({p['stock']} unidades) y precio (${int(p['precio'])}).\n"
                 f"- Por qué ese color y tela sirven para el evento citando [{guias[0]['guia_id'] if guias else 'GUIA-01'}].\n"
-                "- Si existe advertencia_prenda_propia o candidato_descartado_por_stock, mencionalos sin inventar otros codigos ni precios."
+                "- Si en el JSON figura alguna advertencia o candidato descartado por stock, mencionalo sin nombrar claves internas ni inventar otros codigos o precios."
             )
         )
         try:
@@ -952,6 +988,7 @@ def nodo_generar_respuesta(state: State) -> dict:
         )
         cita_ok = bool(re.findall(r"\bGUIA-\d{2}\b", texto)) if guias else True
         adv_ok = (not advertencia) or ("beige" in texto.lower() or "claro" in texto.lower())
+        talle_ok = bool(re.search(rf"\btalle\s+{re.escape(p['talle'])}\b", texto, re.IGNORECASE))
 
         if (
             not texto
@@ -959,6 +996,7 @@ def nodo_generar_respuesta(state: State) -> dict:
             or not propias_ok
             or not cita_ok
             or not adv_ok
+            or not talle_ok
         ):
             texto = _texto_respaldo_recomendacion(reco, guias, prefs, advertencia)
 
