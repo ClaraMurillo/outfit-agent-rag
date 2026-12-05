@@ -1,7 +1,6 @@
-# Informe Técnico · Asistente Conversacional de Vestuario (Tema 2)
+# Informe del Trabajo Práctico: Asistente Conversacional de Vestuario (Tema 2)
 
-**Diplomatura Universitaria en Inteligencia Artificial · Módulo 6**  
-**Trabajo Práctico Grupal:** Aplicaciones con agentes, LLMs, RAG y Machine Learning  
+**Diplomatura Universitaria en Inteligencia Artificial - Módulo 6**  
 **Integrantes:** Juan Ignacio Sampedro, Clara Murillo y Juan Cruz Muñóz  
 **Repositorio:** `https://github.com/ClaraMurillo/outfit-agent-rag`
 
@@ -9,134 +8,114 @@
 
 ## 1. Introducción
 
-### 1.1 Planteo del problema
+Cuando alguien tiene que vestirse para un evento social o laboral (un casamiento de noche o de día, un cóctel, una graduación, una cena formal o un cumpleaños), suele combinar ropa que ya tiene en su casa con prendas nuevas de una tienda. El problema habitual es verificar en el momento si las opciones que combinan realmente existen en su talle, tienen stock y entran en el presupuesto.
 
-Al elegir vestuario para un evento social o laboral (un casamiento de noche o de día, un cóctel, una graduación, una cena formal o un cumpleaños), las personas suelen enfrentar dos dificultades simultáneas: integrar prendas que ya poseen en su guardarropa con productos disponibles en una tienda y comprobar si las opciones compatibles realmente existen en su talle, tienen stock vigente y se ajustan a su presupuesto.
+Para este trabajo práctico elegimos el **Tema 2** y armamos una prueba de concepto en Python que combina un agente conversacional con LLMs locales, herramientas (`@tool`), recuperación semántica (RAG), consulta a una base relacional en SQLite y un modelo de Machine Learning para ordenar candidatos, junto con análisis de explicabilidad y *fairness*.
 
-Un modelo de lenguaje (LLM) utilizado de forma aislada no resuelve este problema de manera confiable: carece de acceso al inventario real, tiende a alucinar precios o disponibilidad y puede recomendar prendas inapropiadas cuando le falta información o cuando la consulta excede el catálogo. Por otro lado, un buscador tradicional basado únicamente en similitud semántica (RAG) puede recuperar prendas descriptivamente cercanas a la consulta pero agotadas o fuera del presupuesto del cliente.
+Los usuarios pensados para la aplicación son clientes de una tienda de indumentaria que prefieren resolver la búsqueda conversando y necesitan respuestas concretas y verificables (código de producto, talle, stock real y precio), en lugar de consejos genéricos.
 
-### 1.2 Usuarios destinatarios y objetivo
-
-- **Usuarios destinatarios:** clientes de una tienda de indumentaria que necesitan armar o completar un conjunto para una ocasión concreta mediante una conversación natural, con respuestas verificables antes de comprar.
-- **Objetivo del trabajo:** diseñar, implementar y evaluar una prueba de concepto en Python que integre agentes basados en LLMs, herramientas (`@tool`), recuperación semántica (RAG), verificación sobre una base de datos estructurada (SQLite) y un modelo supervisado de Machine Learning (con análisis de explicabilidad y *fairness*), demostrando que el agente toma decisiones durante la interacción y produce recomendaciones auditables.
-
-### 1.3 Alcance funcional
-
-El sistema desarrollado cubre:
-1. **Identificación y retención multi-turno de preferencias y restricciones:** tipo de evento, estación, prenda buscada, complemento opcional, talle, presupuesto máximo, color preferido, colores a evitar, prendas propias y productos ya mostrados.
-2. **Recuperación semántica (RAG) con control de evidencia:** búsqueda por similitud coseno sobre dos colecciones diferenciadas (guías de estilo citables `GUIA-01` a `GUIA-08` y fichas descriptivas de 16 productos), con umbral calibrado (`0.50`) para frenar consultas sin respaldo.
-3. **Verificación estructurada de inventario:** consulta exacta en SQLite de talle, stock y precio sobre 58 variantes, con diagnóstico explícito de la restricción bloqueante cuando ninguna combinación es viable y repregunta al usuario.
-4. **Recomendación verificable y extensión de ML:** ordenamiento de candidatos por puntaje de compatibilidad (`LogisticRegression`), separación clara entre prendas propias y productos del catálogo (ID, talle, stock, precio y cita `[GUIA-XX]`), comparación cuantitativa contra búsqueda semántica pura, explicabilidad global/local y análisis de equidad (*fairness*) por grupo de talle.
+El alcance que cubrimos incluye:
+- Registrar y recordar preferencias y restricciones a lo largo de varios turnos (evento, estación, prenda buscada, complemento, talle, presupuesto, color preferido, colores descartados, prendas propias y productos ya mostrados).
+- Recuperar guías de estilo identificadas (`GUIA-01` a `GUIA-08`) y fichas de productos desde ChromaDB, con un umbral mínimo de similitud para frenar cuando no hay evidencia suficiente.
+- Consultar disponibilidad real en SQLite y, si ninguna opción cumple todas las condiciones, decir exactamente cuál es la restricción que frena la búsqueda y preguntar qué cambio aceptaría el usuario.
+- Ordenar las prendas viables con un clasificador de compatibilidad (`LogisticRegression`), comparar ese orden contra la búsqueda semántica pura, explicar qué variables pesan en la decisión y medir si existen brechas entre grupos de talles.
 
 ---
 
-## 2. Arquitectura y Decisiones de Implementación
+## 2. Arquitectura y decisiones de implementación
 
-### 2.1 Diseño agéntico híbrido según la escala de agencia
+En la primera versión del proyecto probamos un loop ReAct libre sobre un modelo local chico. Al evaluarlo vimos varios problemas concretos: ante una consulta para ir a esquiar terminaba recomendando sacos de fiesta, si faltaban talle y presupuesto listaba todo el catálogo igual, y a veces inventaba precios o monedas.
 
-Una decisión central del proyecto fue elegir el nivel adecuado de agencia. En la primera iteración se partió de un loop ReAct libre con un LLM local liviano, lo cual produjo tres problemas graves: respuestas que recomendaban prendas de fiesta para ir a esquiar, listados de todo el catálogo cuando faltaban talle y presupuesto, y errores de formato o alucinación de datos.
+Con base en la escala de agencia vista en la cursada, pasamos a un **grafo híbrido con estado y `ToolNode` en LangGraph**. En vez de dejar que un modelo liviano resuelva solo las validaciones críticas de negocio, dividimos el trabajo: el LLM se encarga de interpretar pedidos en lenguaje natural, invocar herramientas (`bind_tools`) y redactar respuestas, mientras que el grafo y las reglas en Python garantizan que no se invente stock, que se respete el presupuesto y que no se recomiende nada cuando faltan datos o evidencia.
 
-Siguiendo el criterio de la **escala de agencia** trabajado en el módulo, se diseñó un **grafo híbrido con estado y `ToolNode` en LangGraph**. En esta arquitectura el LLM conserva autonomía en la comprensión de lenguaje natural, la invocación de herramientas (`bind_tools`) y la redacción fundamentada, mientras que el grafo y los controles deterministas aseguran el cumplimiento estricto de las reglas de negocio (completitud de datos, umbral RAG, stock real, presupuesto máximo y validación anti-alucinaciones).
+### Rol de cada herramienta y librería
 
-### 2.2 Rol de cada framework y biblioteca
-
-| Componente | Tecnología elegida | Función en el sistema |
+| Componente | Tecnología usada | Qué resuelve en el proyecto |
 | :--- | :--- | :--- |
-| **Orquestación y estado** | `LangGraph` (`StateGraph`, `ToolNode`, `InMemorySaver`) | Define el flujo condicional entre nodos, ejecuta las `@tool` invocadas por el LLM y conserva la memoria conversacional por `thread_id`. |
-| **Integración LLM** | `LangChain` + `langchain-ollama` (`Ollama`) | Conecta el modelo local (`qwen2.5:1.5b` para el asistente en equipos de 8 GB de RAM y `qwen2.5:3b` para *LLM-as-a-judge*), usando `with_structured_output` (Pydantic) y `bind_tools`. |
-| **Recuperación RAG** | `ChromaDB` + `HuggingFaceEmbeddings` (`all-MiniLM-L6-v2`) | Indexa y consulta por similitud coseno las colecciones `guias_estilo` y `fichas_productos`. |
-| **Base estructurada** | `SQLite` (`sqlite3`) | Almacena la tabla `inventario` (`data/catalogo.db`) con 58 variantes exactas de talle, precio y stock. |
-| **Machine Learning y Fairness** | `scikit-learn` (`Pipeline`, `StandardScaler`, `LogisticRegression`, `permutation_importance`) + `Fairlearn` (`MetricFrame`) | Entrena el clasificador de compatibilidad, calcula aportes locales (*log-odds*) e importancia global, y mide disparidad de cobertura por grupo de talle. |
-| **Interfaz de demostración** | `Streamlit` | Expone la conversación y 3 pestañas de auditoría visual (recomendación verificable, ranking/explicabilidad/*fairness* y estado JSON del grafo). |
-| **Validación automatizada** | `pytest` + scripts de benchmark (`evaluacion.py`, `analisis_extension.py`) | Ejecuta 16 tests unitarios/integración, 14 casos conversacionales con juez LLM y 20 escenarios de ranking. |
+| Orquestación y memoria | `LangGraph` (`StateGraph`, `ToolNode`, `InMemorySaver`) | Controla las transiciones entre nodos, ejecuta las `@tool` que invoca el LLM y guarda el estado de cada conversación por `thread_id`. |
+| LLM local | `LangChain` + `langchain-ollama` (`Ollama`) | Conecta `qwen2.5:1.5b` para el asistente (pensado para correr en notebooks de 8 GB de RAM) y `qwen2.5:3b` como evaluador en `evaluacion.py`. Se usa `with_structured_output` con Pydantic y `bind_tools`. |
+| Búsqueda semántica (RAG) | `ChromaDB` + `HuggingFaceEmbeddings` (`all-MiniLM-L6-v2`) | Indexa y consulta por similitud coseno las colecciones `guias_estilo` y `fichas_productos`. |
+| Inventario estructurado | `SQLite` (`sqlite3`) | Guarda en `data/catalogo.db` las 58 variantes exactas por talle, precio y stock. |
+| Machine Learning y equidad | `scikit-learn` + `Fairlearn` | Entrena `LogisticRegression` con `StandardScaler`, calcula importancia global/local y mide disparidades por grupo de talle con `MetricFrame`. |
+| Interfaz web | `Streamlit` | Presenta el chat y tres pestañas de inspección (recomendación verificable, ranking/explicabilidad/*fairness* y estado JSON). |
+| Pruebas y validación | `pytest`, `evaluacion.py`, `analisis_extension.py` | Corre 16 tests automáticos, 14 casos conversacionales con juez LLM y 20 escenarios de ranking. |
 
-**Por qué no se utilizó `DeepAgents`:** el dominio de asesoramiento de vestuario sobre un catálogo acotado posee etapas de validación bien definidas (extracción, recuperación RAG, verificación en SQLite, puntaje ML y control de salida) y no requiere planificación abierta de subtareas de largo horizonte, sistema de archivos virtual ni delegación entre subagentes autónomos. Incorporar `DeepAgents` sobre modelos locales pequeños (`1.5B`–`3B`) aumentaría la latencia y la variabilidad sin aportar capacidades necesarias para el caso de uso.
+Descartamos usar **`DeepAgents`** porque el flujo de asesoramiento sobre un catálogo cerrado tiene pasos bien definidos (extraer datos, consultar guías/fichas, chequear SQLite, puntuar con ML y validar la respuesta). No necesitamos planificación abierta de subtareas ni delegación entre subagentes autónomos, que sobre modelos locales de 1.5B–3B solo agregarían tiempo de respuesta e inestabilidad.
 
-### 2.3 Diagrama de flujo del grafo
+### Diagrama de flujo del grafo
 
 ```mermaid
 flowchart TD
     U[Mensaje del usuario] --> E[extraer: preferencias, prendas propias, colores a evitar y memoria]
     E --> R1{enrutar_inicio}
-    R1 -->|Tema ajeno| FD[fuera_de_dominio: rechaza sin perder memoria]
+    R1 -->|Tema ajeno| FD[fuera_de_dominio: rechaza sin borrar la memoria]
     R1 -->|En dominio| AT[agente_tools: LLM con bind_tools y tools_pendientes]
     AT -->|Invoca tool_calls| T[tools: ToolNode ejecuta @tools]
     T -->|Faltan tools| AT
     AT -->|Sin tool_calls| EV[evaluar_decision: reutiliza ToolMessages + umbral RAG + SQLite + score ML]
     T -->|Tools completas| EV
-    EV --> GR[generar_respuesta: redaccion LLM + validacion rigurosa o respaldo determinista]
+    EV --> GR[generar_respuesta: redaccion LLM + validacion de salida o respaldo]
     FD --> FIN((Fin del turno))
     GR --> FIN
 ```
 
-### 2.4 Toma de decisiones y división LLM vs. controles deterministas
+### Decisiones del agente y división entre LLM y controles en Python
 
-En cada turno el agente decide tanto qué herramientas invocar como qué acción ejecutar entre **6 caminos verificables**:
+Durante una conversación el flujo puede tomar seis caminos distintos según lo que ocurra en el turno:
+1. **`fuera_de_dominio`:** frena preguntas ajenas al vestuario (por ejemplo una receta) manteniendo guardadas las preferencias de los turnos anteriores.
+2. **`evidencia_insuficiente`:** corta antes de tocar SQLite si la similitud coseno del RAG queda debajo de `0.50` o si la actividad no forma parte del catálogo (como esquiar).
+3. **`preguntar_datos`:** pregunta solamente los datos obligatorios que falten (tipo de evento, prenda, talle o presupuesto) sin sugerir productos.
+4. **`sin_viables`:** cuando nada cumple todas las condiciones, identifica la causa exacta (`stock`, `presupuesto`, `sin_mas_en_color`, `sin_mas_alternativas`, `color_descartado` o `stock_talle`), muestra alternativas reales si las hay y pregunta qué cambio aceptaría el usuario.
+5. **`recomendar`:** elige el candidato viable con mayor puntaje ML, informa si descartó una opción agotada, agrega un complemento si el usuario pidió dos prendas dentro del presupuesto y advierte si una prenda propia desentona con la ocasión (por ejemplo pantalón beige en un casamiento de noche).
+6. **Control de la respuesta (`origen_respuesta`):** revisa el texto generado por el LLM; si cumple todas las reglas sale directo (`llm`), y si intenta inventar códigos, precios, colores o monedas cae a una plantilla armada con los datos verificados (`respaldo_determinista`).
 
-1. **`fuera_de_dominio`:** frena consultas ajenas al vestuario (ej. recetas de cocina) conservando intacto el estado de la conversación previa.
-2. **`evidencia_insuficiente`:** detiene el flujo antes de tocar SQLite cuando la similitud coseno máxima del RAG es menor a `0.50` o la actividad está fuera del alcance del catálogo (ej. esquiar o despedida de soltero).
-3. **`preguntar_datos`:** cuando falta tipo de evento concreto, prenda buscada, talle o presupuesto, solicita únicamente lo faltante sin listar SKUs.
-4. **`sin_viables`:** diagnostica la causa exacta del bloqueo (`stock`, `presupuesto`, `sin_mas_en_color`, `sin_mas_alternativas`, `color_descartado` o `stock_talle`), muestra alternativas reales si existen y pregunta qué cambio acepta el cliente.
-5. **`recomendar`:** selecciona la prenda mejor puntuada por el modelo ML dentro de las opciones viables, descarta automáticamente candidatos agotados, sugiere un complemento acorde si el usuario pide dos prendas y entra en presupuesto, y emite advertencias si una prenda propia choca con la etiqueta del evento.
-6. **Control de salida (`origen_respuesta`):** audita la redacción del LLM; si cumple todas las restricciones se publica tal cual (`llm`), y si intenta inventar códigos, precios, colores o monedas se sustituye por un texto de respaldo verificado (`respaldo_determinista`).
-
-| Responsabilidad | Qué resuelve el LLM (`Ollama`) | Qué garantizan LangGraph y los controles deterministas |
+| Parte del proceso | Qué hace el LLM (`Ollama`) | Qué controla LangGraph / Python |
 | :--- | :--- | :--- |
-| **Extracción de preferencias** | Extracción estructurada (`PedidoExtraido`) ante redacciones abiertas. | Normalización de talles, presupuestos, múltiples prendas propias, colores negados, modo `esperando_datos` en turno 2 y lista `excluidos`. |
-| **Ejecución de herramientas** | Decisión real de `tool_calls` y argumentos mediante `bind_tools` + `ToolNode`. | Parseo de `ToolMessage`, revalidación obligatoria del presupuesto en SQLite y respaldo si un modelo `1.5B` omite una tool en turnos cortos. |
-| **Redacción y verificación** | Generación en lenguaje natural (`qwen2.5:1.5b`) y juicio *LLM-as-a-judge* (`qwen2.5:3b`). | Validador `_validar_salida_rigurosa` (SKUs, talle, precio, moneda, citas `[GUIA-XX]`, ausencia de menciones técnicas) y trazabilidad (`tools_decididas_llm`, `origen_respuesta`). |
+| Extracción | Completa el esquema Pydantic (`PedidoExtraido`) cuando el mensaje tiene redacción abierta. | Normaliza talles, montos, prendas propias, colores negados, respuestas cortas en turno 2 y lista `excluidos`. |
+| Herramientas | Decide llamadas y argumentos sobre las `@tool` (`buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario`) vía `ToolNode`. | Parsea los `ToolMessage`, vuelve a validar el presupuesto real contra SQLite y completa consultas si el modelo 1.5B omite alguna tool en turnos cortos. |
+| Salida y evaluación | Redacta la respuesta al cliente (`qwen2.5:1.5b`) y evalúa casos en `evaluacion.py` (`qwen2.5:3b`). | Valida códigos, talle, precio, moneda y citas `[GUIA-XX]` en `_validar_salida_rigurosa`, y registra `tools_decididas_llm` y `origen_respuesta`. |
 
 ---
 
-## 3. Desarrollo Técnico de los Componentes
+## 3. Desarrollo técnico de los módulos
 
-### 3.1 Datos, persistencia y preparación reproducible (`init_db.py`)
+### 3.1 Datos y preparación reproducible (`init_db.py`)
 
-Toda la generación de datos es sintética, determinista (`seed=42`) e idempotente al ejecutar `python init_db.py`:
-- **Catálogo estructurado (`data/catalogo.db`):** tabla `inventario` con **16 productos** y **58 variantes por talle** (`S`, `M`, `L`, `XL`, `XXL`). Cada fila guarda `id_producto`, `nombre`, `tipo`, `color`, `material`, `temporada`, `formalidad` (escala 1 a 5), `ocasiones`, `talle`, `precio` y `stock`. Incluye a propósito quiebres de stock (como `S-001` agotado en talle `L` y `XL`) y menor disponibilidad con precios más altos en talles `XL`/`XXL` para evaluar escenarios de bloqueo y *fairness*.
-- **Corpus vectorial (`data/chroma_db`):** borra y reconstruye desde cero dos colecciones separadas en ChromaDB con distancia coseno (`hnsw:space: cosine`) para evitar la duplicación de fragmentos al reiniciar la aplicación:
-  - `guias_estilo`: 8 guías identificadas (`GUIA-01` a `GUIA-08`) sin códigos de inventario incrustados en el texto, de modo que las reglas de etiqueta queden desacopladas del stock.
-  - `fichas_productos`: 16 fichas descriptivas con metadatos estructurados (`id_producto`, `tipo`, `color`, `material`, `temporada`, `formalidad`, `ocasiones`).
-- **Persistencia de conversación:** `InMemorySaver` de LangGraph indexado por `thread_id`. No se incorporó una base NoSQL adicional porque SQLite resuelve el inventario relacional con consultas exactas y `InMemorySaver` cubre las sesiones de la PoC (en producción sería reemplazable por `SqliteSaver` o una base documental NoSQL).
+Todos los datos se generan con semilla fija (`seed=42`) al correr `python init_db.py`. El script borra y vuelve a crear las tablas e índices para que correrlo varias veces dé siempre el mismo resultado sin duplicar registros ni documentos.
 
-### 3.2 Estrategia RAG y calibración del umbral (`tools.py`)
+En **SQLite (`data/catalogo.db`)** cargamos una tabla `inventario` con **16 productos** (7 sacos, 2 camisas, 2 pantalones, 3 vestidos, 1 calzado y 1 corbata) desplegados en **58 variantes por talle** (`S` a `XXL`). Cada fila incluye `id_producto`, `nombre`, `tipo`, `color`, `material`, `temporada`, `formalidad` (de 1 a 5), `ocasiones`, `talle`, `precio` y `stock`. Dejamos a propósito casos sin stock (por ejemplo `S-001` agotado en `L` y `XL`) y menor stock con recargo en `XL`/`XXL` para poder probar bloqueos reales y el análisis de equidad.
 
-La recuperación semántica utiliza `all-MiniLM-L6-v2` con carga diferida (`@lru_cache`) y convierte la distancia coseno devuelta por ChromaDB en similitud (`sim = 1 - dist`):
-- `recuperar_guias(consulta, k=3, umbral=0.50)`: filtra cualquier guía cuya similitud sea inferior a `RAG_MIN_SIMILARITY=0.50`. Ese valor no se eligió arbitrariamente: al medir la distribución real de `all-MiniLM-L6-v2` sobre consultas en español, las consultas válidas del dominio arrojaron similitudes de **`0.5206` en adelante**, mientras que consultas fuera de dominio (esquí, fútbol, cocina) llegaron como máximo a **`0.4694`**.
-- `recuperar_fichas_productos(consulta, tipo_prenda, k=10)`: aplica filtro por metadato `tipo` y usa `k=10` (cubriendo los 7 sacos y todas las prendas de cada categoría sin dejar productos fuera del cálculo de similitud).
+En **ChromaDB (`data/chroma_db`)** creamos dos colecciones separadas con distancia coseno: `guias_estilo` (8 guías `GUIA-01` a `GUIA-08` sin códigos de producto pegados adentro) y `fichas_productos` (16 fichas descriptivas con metadatos). Para la memoria conversacional usamos `InMemorySaver` indexado por `thread_id`; no agregamos una base NoSQL aparte porque SQLite cubre el inventario relacional y `InMemorySaver` alcanza para las sesiones de prueba.
 
-### 3.3 Herramientas (`@tool`), verificación en SQLite y revalidación (`tools.py` y `agent.py`)
+### 3.2 Recuperación semántica y umbral del RAG (`tools.py`)
 
-El agente dispone de tres `@tool` registradas en `ToolNode`:
-- `buscar_estilo(query)`: devuelve las guías pertinentes con sus códigos `[GUIA-XX]` o `SIN_EVIDENCIA_SUFICIENTE`.
-- `buscar_fichas_productos(query, tipo_prenda)`: devuelve el JSON de fichas candidatas con `similitud_semantica`.
-- `consultar_inventario(id_producto, tipo_prenda, talle, presupuesto_maximo)`: consulta `data/catalogo.db` y etiqueta cada variante como `viable`, `agotado` o `excede_presupuesto`.
+Usamos embeddings de HuggingFace (`all-MiniLM-L6-v2`) con carga diferida (`@lru_cache`) y pasamos la distancia coseno a similitud (`1 - dist`).
 
-En `nodo_evaluar_decision`, el grafo parsea directamente los `ToolMessage` devueltos por `ToolNode` y **recalcula siempre `viable` y `estado` contra el presupuesto real almacenado en `preferencias`**, evitando que una omisión de argumentos por parte del LLM `1.5B` permita recomendar productos que superan el tope del usuario.
+Al medir cómo se comportaba `all-MiniLM-L6-v2` con consultas en español, notamos que al ser un modelo entrenado sobre todo en inglés devuelve similitudes base relativamente altas incluso para temas ajenos: consultas como esquí, fútbol o cocina llegaban hasta **`0.4694`**, mientras que las consultas válidas de eventos empezaban en **`0.5206`**. Por eso fijamos `RAG_MIN_SIMILARITY=0.50` en `recuperar_guias`. Para las fichas de producto (`buscar_fichas_productos`) filtramos por metadato `tipo` con `k=10`, de modo que entren los 7 sacos y todas las prendas de cada categoría.
 
-### 3.4 Memoria multi-turno, diagnóstico de bloqueos y validador anti-alucinaciones (`agent.py`)
+### 3.3 Tools, revalidación de SQLite y memoria multi-turno (`agent.py`)
 
-- **Estado conversacional (`State`):** persiste `preferencias`, `prendas_propias`, `colores_evitar`, `excluidos`, `recomendacion`, `bloqueo`, `tools_decididas_llm`, `tools_usadas`, `origen_respuesta` y `llm_disponible`.
-- **Seguimiento natural en turnos cortos:** cuando el turno previo fue `preguntar_datos`, el extractor activa `esperando_datos=True` para comprender respuestas telegráficas como `"Casamiento de noche en verano, saco, M, 200"` sin requerir la palabra `"talle"` ni el símbolo `"$"`. Al pedir una alternativa (`"Mostrame otra alternativa distinta"`), agrega el SKU anterior a `excluidos`; al cambiar de prenda, talle o color preferido, limpia `excluidos` para no arrastrar restricciones obsoletas.
-- **Diagnóstico granular (`_diagnosticar_restriccion`):** distingue con precisión seis situaciones de bloqueo (`stock`, `presupuesto`, `sin_mas_en_color`, `sin_mas_alternativas`, `color_descartado` y `stock_talle`), proponiendo alternativas reales verificadas en SQLite.
-- **Guardrails de redacción (`_validar_salida_rigurosa`):** bloquea divisas ajenas (euros/dólares), menciones técnicas (`json`, `el usuario`, nombres internos), SKUs o guías no presentes en los hechos del turno, números mayores o iguales a 10 que no correspondan a precios/stock/presupuesto reales y colores inventados; además verifica la presencia obligatoria de talle, precio principal, complemento (si aplica) y cita `[GUIA-XX]`.
+El grafo define tres `@tool` (`buscar_estilo`, `buscar_fichas_productos` y `consultar_inventario`). Cuando `ToolNode` las ejecuta, `nodo_evaluar_decision` lee el texto de cada `ToolMessage` y vuelve a calcular `viable` y `estado` usando el presupuesto guardado en `preferencias`. Ese paso evita que, si el modelo chico llama a `consultar_inventario` sin pasar `presupuesto_maximo`, se cuele una prenda más cara que el tope del cliente.
 
-### 3.5 Modelo de Machine Learning, explicabilidad y fairness (`modelo_ml.py` y `analisis_extension.py`)
+En el manejo de varios turnos contemplamos varios casos prácticos que fueron apareciendo al probar el chat:
+- Si el turno anterior fue `preguntar_datos`, el extractor entra en modo `esperando_datos=True` y entiende respuestas cortas como `"Casamiento de noche en verano, saco, M, 200"` sin exigir la palabra `"talle"` ni el signo `"$"`.
+- Cuando el usuario pide `"otra alternativa distinta"`, el SKU recién recomendado pasa a `excluidos` para no repetirlo. Si en cambio modifica la prenda, el talle o el color preferido, `excluidos` se limpia.
+- Si fija un color que solo tiene un producto en el catálogo (como `S-004` en verde oscuro) y pide otra alternativa, `_diagnosticar_restriccion` devuelve `sin_mas_en_color`, aclara que ya mostró la única opción de ese color y ofrece alternativas viables en otros colores dentro del mismo presupuesto.
+- En `_validar_salida_rigurosa` filtramos menciones a euros/dólares, términos técnicos (`json`, `el usuario`, nombres de claves), SKUs o guías que no salieron en el turno, números ajenos a los datos verificados y colores inventados.
 
-- **Dataset y modelo (`modelo_ml.py`):** genera 600 pares sintéticos consulta–producto (`data/entrenamiento_compatibilidad.csv`), divide 80/20 estratificado (`480` train / `120` test) y entrena un `Pipeline([StandardScaler(), LogisticRegression(random_state=42)])` sobre 6 variables: `coincide_ocasion`, `coincide_temporada`, `combina_color_propia`, `formalidad_acorde`, `ajuste_presupuesto` y `similitud_semantica`.
-- **Explicabilidad:** calcula coeficientes estandarizados e importancia por permutación (`permutation_importance` con `scoring="roc_auc"`, `n_repeats=15`) a nivel global, y descompone cada predicción individual en aportes *log-odds* (`z_i * coef_i`) a nivel local.
-- **Comparación de rankings y Fairness (`analisis_extension.py`):** compara en 20 consultas independientes el ordenamiento por similitud semántica pura contra el puntaje ML + filtro de stock usando `NDCG@3` (con una función de relevancia estilística independiente), tasa de 1.º candidato viable y correlación de orden `Kendall Tau`. Adicionalmente evalúa equidad por grupo de talle (`Estandar (S-M-L)` vs. `Grande (XL-XXL)`) con `fairlearn.metrics.MetricFrame` sobre 30 combinaciones de prenda y presupuesto.
+### 3.4 Modelo de Machine Learning, explicabilidad y fairness (`modelo_ml.py` y `analisis_extension.py`)
+
+En `modelo_ml.py` generamos un dataset sintético de 600 pares consulta–producto (`data/entrenamiento_compatibilidad.csv`), lo dividimos 80/20 estratificado (`480` entrenamiento / `120` test) y entrenamos un `Pipeline` de `StandardScaler` + `LogisticRegression` con 6 variables: `coincide_ocasion`, `coincide_temporada`, `combina_color_propia`, `formalidad_acorde`, `ajuste_presupuesto` y `similitud_semantica`.
+
+Además del puntaje de compatibilidad (`compat_score`), calculamos dos niveles de explicabilidad: global (coeficientes estandarizados e importancia por permutación sobre `ROC-AUC`) y local (aporte *log-odds* `z_i * coef_i` para la prenda recomendada en cada consulta). En `analisis_extension.py` comparamos sobre 20 escenarios el ranking por similitud semántica sola contra el ranking ML + stock (`NDCG@3`, tasa de primer candidato viable y `Kendall Tau`), y medimos con `fairlearn.metrics.MetricFrame` la tasa de cobertura y precio mínimo entre talles estándar (`S-M-L`) y talles grandes (`XL-XXL`).
 
 ---
 
-## 4. Guía de Uso e Interfaz para la Cátedra
+## 4. Forma de uso e interfaz
 
-### 4.1 Servicios requeridos y puesta en marcha
+### 4.1 Instalación y ejecución desde una copia limpia
 
-- **Python:** `3.12` (fijado en `.python-version`) y dependencias exactas en `requirements.txt`.
-- **Ollama local:** ejecutándose en `http://localhost:11434`. `.env.example` configura el esquema dual `OLLAMA_MODEL=qwen2.5:1.5b` (asistente liviano apto para 8 GB de RAM) y `OLLAMA_JUDGE_MODEL=qwen2.5:3b` (juez evaluador).
-
-Pasos desde una copia limpia del repositorio en PowerShell:
+Se necesita Python `3.12` (fijado en `.python-version`) y Ollama corriendo localmente en `http://localhost:11434`. En `.env.example` dejamos configurado `OLLAMA_MODEL=qwen2.5:1.5b` para el asistente y `OLLAMA_JUDGE_MODEL=qwen2.5:3b` para el juez.
 
 ```powershell
 python -m venv .venv
@@ -151,17 +130,19 @@ python init_db.py
 streamlit run app.py
 ```
 
-La interfaz queda disponible en `http://localhost:8501`. Si faltan los datos de `data/` o si Ollama no está respondiendo, `app.py` informa la situación mediante carteles explícitos (`st.error` / `st.warning`) en lugar de fallar con trazas crudas.
+La aplicación se abre en `http://localhost:8501`. Si alguien abre Streamlit sin haber corrido `python init_db.py` o con Ollama apagado, la interfaz muestra un aviso claro (`st.error` o `st.warning`) en lugar de romperse con un traceback.
 
-### 4.2 Organización de la interfaz en Streamlit (`app.py`)
+### 4.2 Qué muestra cada pestaña de Streamlit (`app.py`)
 
-- **Barra lateral izquierda:** muestra en vivo el contexto retenido en la sesión (`Evento`, `Estacion`, `Prenda buscada`, `Talle`, `Presupuesto`, `Color pedido`, `Colores descartados` y `Prendas propias`), botón para reiniciar conversación y **5 botones de Casos rápidos** (caso exitoso, dato faltante, stock agotado en talle `L`, presupuesto insuficiente y fuera de catálogo/esquí).
-- **Pestaña 1 · Chat:** conversación multi-turno con sugerencias rápidas contextuales según la acción del último turno (pedir alternativa, cambiar color, destrabar stock o ajustar presupuesto).
-- **Pestaña 2 · Recomendación Verificable:** tarjetas visuales diferenciando prendas `CATALOGO` (borde sólido con ID, talle, stock y precio) de prendas `TUYO` (borde punteado, `$0`), indicador y barra de presupuesto, tabla de comparación lado a lado contra el siguiente candidato viable o descartado, y desplegable con la consulta SQL exacta y las guías `[GUIA-XX]` recuperadas. Cuando ocurre un bloqueo, muestra la matriz de verificación por prenda en el talle pedido.
-- **Pestaña 3 · Ranking, Explicabilidad y Fairness:** barra del pipeline ejecutado en el turno actual, diagrama *slopegraph* comparando el orden RAG puro contra ML + stock, gráfico de aportes locales (*log-odds*), benchmark global `NDCG@3`, importancia de features y tabla de *fairness* por grupo de talle.
-- **Pestaña 4 · Estado { }:** inspección JSON completa del estado del grafo (`thread_id`, `accion`, `origen_respuesta`, `llm_disponible`, `tools_decididas_por_llm`, `tools_ejecutadas`, `preferencias`, `recomendacion` y `bloqueo`).
+En la **barra lateral** se ve actualizado en tiempo real el contexto que recuerda el agente (`Evento`, `Estacion`, `Prenda buscada`, `Talle`, `Presupuesto`, `Color pedido`, `Colores descartados` y `Prendas propias`), un botón para iniciar una conversación nueva y 5 botones de casos rápidos de prueba.
 
-### 4.3 Repetición de pruebas y validaciones
+En el cuerpo principal hay cuatro pestañas:
+- **Chat:** conversación multi-turno con botones de seguimiento sugerido según el último resultado.
+- **Recomendación Verificable:** tarjetas visuales que diferencian prendas del `CATALOGO` (borde sólido con ID, talle, stock y precio) de prendas `TUYO` (borde punteado, `$0`), barra de consumo del presupuesto, tabla comparativa contra la siguiente opción viable o descartada, y un desplegable con la consulta SQL y las guías `[GUIA-XX]` citadas. Ante un bloqueo, muestra una tabla prenda por prenda en el talle solicitado.
+- **Ranking, Explicabilidad y Fairness:** resumen del pipeline ejecutado en ese turno, diagrama *slopegraph* comparando similitud semántica contra ML + stock, gráfico de barras con los aportes locales (*log-odds*), benchmark global `NDCG@3`, importancia de features y tabla de *fairness* por talle.
+- **Estado { }:** JSON completo del estado del grafo (`thread_id`, `accion`, `origen_respuesta`, `llm_disponible`, `tools_decididas_por_llm`, `tools_ejecutadas`, `preferencias`, `recomendacion` y `bloqueo`).
+
+Para repetir todas las pruebas desde consola:
 
 ```powershell
 pytest -v
@@ -171,131 +152,131 @@ python evaluacion.py
 
 ---
 
-## 5. Recorrido Detallado de una Conversación Completa en la Interfaz (Caso 9)
+## 5. Desarrollo de una conversación completa con capturas (Caso 9)
 
-Para ilustrar de forma integral el funcionamiento del sistema se seleccionó el **Caso 9 (5 turnos)**, ya que ejercita en una misma sesión prácticamente todas las capacidades exigidas por el enunciado: detección de datos faltantes, comprensión de respuesta corta en turno 2, incorporación de prenda propia, cambio de color preferido, recorte de presupuesto con liberación de color, armado de conjunto con complemento dentro del presupuesto, ejecución real de las 3 `@tool`, reordenamiento ML, explicabilidad local y auditoría de estado.
+Elegimos el **Caso 9 (5 turnos)** porque recorre casi todo el sistema en una sola conversación: dato faltante, respuesta corta en turno 2, incorporación de prenda propia, preferencia de color, recorte de presupuesto liberando color, conjunto con complemento (`saco + camisa`), ejecución de las 3 tools por parte del LLM y reordenamiento ML.
 
-### 5.1 Evolución turno por turno
+### Turno 1: dato faltante
 
-- **Turno 1 (Dato faltante):** el usuario escribe *"Tengo una fiesta el sabado, ¿que me recomendas?"*. El agente detecta que el evento es indefinido y faltan prenda, talle y presupuesto, por lo que ejecuta `preguntar_datos` sin consultar SQLite ni sugerir ningún producto del catálogo.
+El usuario envía *"Tengo una fiesta el sabado, ¿que me recomendas?"*. Como el tipo de fiesta es ambiguo y faltan prenda, talle y presupuesto, el agente frena en `preguntar_datos` y pide esos cuatro datos sin recomendar productos.
 
-![Turno 1 en Streamlit: detección de dato faltante](docs/capturas/01_chat_turno1_dato_faltante.png)
+![Turno 1 en Streamlit: pedido incompleto y respuesta de preguntar_datos](docs/capturas/01_chat_turno1_dato_faltante.png)
 
-- **Turno 2 (Completitud en respuesta corta):** el usuario responde *"Casamiento de noche en verano, saco, M, 200"*. El modo `esperando_datos` extrae los cinco atributos, invoca RAG + SQLite + ML y recomienda **`S-001`** (Saco sastrero azul marino, lana tropical, talle `M`, 5 u., `$150`, margen `$50`) citando `[GUIA-01]` y `[GUIA-02]`.
-- **Turno 3 (Incorporación de prenda propia y preferencia de color):** el usuario agrega *"Te aclaro que ya tengo un pantalon negro y prefiero algo en verde oscuro."* Conservando evento, verano, talle `M` y presupuesto `$200`, el agente registra `pantalon negro` como prenda propia y cambia la recomendación a **`S-004`** (Saco mezcla lino verde oscuro, talle `M`, 3 u., `$160`) citando `[GUIA-04]`.
-- **Turno 4 (Recorte de presupuesto y liberación de color):** el usuario indica *"Baje el presupuesto a 150, acepto otro color."* El agente libera `verde oscuro`, descarta `S-004` (`$160 > $150`) y propone **`S-001`** (`$150`, margen `$0`) manteniendo el pantalón negro propio.
-- **Turno 5 (Aumento de presupuesto y conjunto con complemento):** el usuario cierra con *"Subo el presupuesto a 210 y quiero llevar el saco y una camisa."* El agente selecciona **`S-001`** (`$150`) como prenda principal y ordena por ML el complemento disponible dentro del margen restante (`$60`), sumando **`C-001`** (Camisa popelina blanca, talle `M`, 10 u., `$50`), con total **`$200`** dentro de **`$210`** (`$10` disponibles) y citando `[GUIA-04]`.
+### Turnos 2 a 5: completitud, prenda propia, cambios de presupuesto y complemento
 
-![Conversación completa de 5 turnos del Caso 9 y contexto retenido en barra lateral](docs/capturas/02_chat_conversacion_5_turnos.png)
+- **Turno 2:** *"Casamiento de noche en verano, saco, M, 200"*. El agente interpreta la respuesta corta y recomienda **`S-001`** (Saco sastrero azul marino, lana tropical, talle `M`, 5 u., `$150`, sobran `$50`) citando `[GUIA-01]` y `[GUIA-02]`.
+- **Turno 3:** *"Te aclaro que ya tengo un pantalon negro y prefiero algo en verde oscuro."* Conservando evento, verano, talle `M` y presupuesto `$200`, suma `pantalon negro` como prenda propia y cambia a **`S-004`** (Saco mezcla lino verde oscuro, talle `M`, 3 u., `$160`) citando `[GUIA-04]`.
+- **Turno 4:** *"Baje el presupuesto a 150, acepto otro color."* Libera `verde oscuro`, descarta `S-004` por precio (`$160 > $150`) y propone **`S-001`** a `$150` manteniendo el pantalón negro propio.
+- **Turno 5:** *"Subo el presupuesto a 210 y quiero llevar el saco y una camisa."* Mantiene **`S-001`** (`$150`) como prenda principal y con los `$60` restantes selecciona por ML **`C-001`** (Camisa popelina blanca, talle `M`, 10 u., `$50`), cerrando en **`$200`** dentro de **`$210`** (`$10` de margen).
 
-### 5.2 Verificabilidad de la recomendación
+![Conversación completa de 5 turnos del Caso 9 y barra lateral actualizada](docs/capturas/02_chat_conversacion_5_turnos.png)
 
-En la pestaña **Recomendación Verificable**, el cliente visualiza de inmediato qué prendas son del catálogo (`S-001` y `C-001`) y cuál es propia (`Pantalon negro`, `$0`), comprueba el consumo del presupuesto (`$200` de `$210`), compara el puntaje ML de `S-001` (`0.9774`) frente a la siguiente opción viable (`S-003`, `0.9521`), e inspecciona la consulta SQL exacta junto con el texto completo de `[GUIA-04]` (`similitud 0.7073`).
+### Inspección de la pestaña Recomendación Verificable
 
-![Pestaña Recomendación Verificable: tarjetas, presupuesto, comparación, SQL y guía citada](docs/capturas/03_recomendacion_verificable.png)
+En esta vista quedan separadas las dos compras del catálogo (`S-001` y `C-001`) de la prenda propia (`Pantalon negro`, `$0`), junto con la barra de presupuesto (`$200` de `$210`), la tabla comparativa contra `S-003` (`0.9774` vs. `0.9521`), la consulta SQL aplicada sobre `inventario` y el texto completo de `[GUIA-04]` (`similitud 0.7073`).
 
-### 5.3 Evidencia de reordenamiento ML, explicabilidad y fairness
+![Pestaña Recomendación Verificable con tarjetas, presupuesto, comparación, SQL y guía](docs/capturas/03_recomendacion_verificable.png)
 
-La pestaña **Ranking, Explicabilidad y Fairness** muestra en el panel superior que el LLM decidió e invocó las 3 `@tool` (`buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario`). El diagrama *slopegraph* evidencia con claridad el aporte del modelo de Machine Learning + SQLite: en similitud semántica pura (RAG), `S-002` (gris claro, formalidad baja) aparecía 1.º (`0.54`), `S-006` (terciopelo bordó de invierno, excedido de presupuesto) aparecía 2.º (`0.51`) y `S-001` quedaba **7.º (`0.40`)**; tras aplicar el clasificador ML y la verificación de inventario, **`S-001` salta al 1.º puesto (`0.98`)** impulsado por `coincide_ocasion` (`+1.83`) y `ajuste_presupuesto` (`+1.14`), mientras `S-006` desciende al último lugar en rojo punteado (`excede_presupuesto`). En la parte inferior se visualizan el benchmark global `NDCG@3` y la brecha de *fairness* por talle (`0.75`).
+### Inspección de la pestaña Ranking, Explicabilidad y Fairness
 
-![Pestaña Ranking, Explicabilidad y Fairness: pipeline, slopegraph, aportes locales y MetricFrame](docs/capturas/04_ranking_explicabilidad_fairness.png)
+Arriba se ve que en esta consulta el LLM decidió e invocó las tres `@tool` (`buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario`). En el *slopegraph* del centro se nota bien por qué no alcanzaba con el RAG solo: por similitud textual pura, `S-002` (gris claro informal) aparecía 1.º (`0.54`), `S-006` (bordó de invierno a `$220`, fuera de presupuesto) aparecía 2.º (`0.51`) y `S-001` quedaba **7.º (`0.40`)**. Al combinar el clasificador ML con SQLite, **`S-001` sube al 1.º puesto (`0.98`)** empujado sobre todo por `coincide_ocasion` (`+1.83`) y `ajuste_presupuesto` (`+1.14`), mientras `S-006` baja al final en rojo punteado (`excede_presupuesto`). Debajo figuran el benchmark global `NDCG@3` y la tabla de *fairness* por talle.
 
-### 5.4 Auditoría del estado interno del grafo
+![Pestaña Ranking, Explicabilidad y Fairness con pipeline, slopegraph, aportes locales y MetricFrame](docs/capturas/04_ranking_explicabilidad_fairness.png)
 
-Finalmente, la pestaña **Estado { }** permite verificar el registro completo de `thread_id`, `accion`, `origen_respuesta`, `llm_disponible`, `tools_decididas_por_llm`, `tools_ejecutadas`, las preferencias consolidadas, las `features_ml` y los `aportes_ml` exactos del producto principal y del complemento.
+### Inspección del Estado { } del grafo
 
-![Pestaña Estado del grafo: trazabilidad completa en JSON](docs/capturas/05_estado_grafo.png)
+La cuarta pestaña expone el diccionario de estado real que guarda LangGraph: `thread_id`, `accion`, `origen_respuesta`, `llm_disponible`, `tools_decididas_por_llm`, `tools_ejecutadas`, `preferencias`, `prendas_propias`, y el detalle completo de `recomendacion` con las `features_ml` y `aportes_ml` de `S-001` y el complemento `C-001`.
+
+![Pestaña Estado del grafo en JSON](docs/capturas/05_estado_grafo.png)
 
 ---
 
-## 6. Estrategia de Pruebas y Suite de Tests Planteados
+## 6. Tests y casos de evaluación planteados
 
-Para validar el sistema de forma rigurosa se implementó una estrategia en **cuatro niveles complementarios**, respaldada por los archivos `tests/test_sistema.py`, `evaluacion.py`, `resultados_evaluacion.json`, `analisis_extension.py`, `resultados_extension.json` y `data/metricas_ml.json`.
+Armamos la validación en dos bloques que se complementan: **16 tests rápidos con `pytest`** (para verificar la lógica y evitar regresiones al modificar código) y un **benchmark de 14 casos en `evaluacion.py`** corrido sobre Ollama con un evaluador *LLM-as-a-judge*. Todos los archivos de evidencia quedaron guardados en el repositorio (`tests/test_sistema.py`, `evaluacion.py`, `resultados_evaluacion.json`, `analisis_extension.py`, `resultados_extension.json` y `data/metricas_ml.json`).
 
 ### 6.1 Suite de 16 tests automáticos (`tests/test_sistema.py`)
 
-Se plantearon **16 pruebas unitarias y de integración** ejecutables con `pytest -v` (sin requerir Ollama activo, en ~15–25 segundos), organizadas por subsistema:
+Estos tests corren sin depender de Ollama en unos 15–25 segundos (`pytest -v`):
 
-| Grupo | Tests implementados | Qué verifican exactamente |
+| Área probada | Tests incluidos | Qué comprueban |
 | :--- | :--- | :--- |
-| **RAG y umbral** | `test_umbral_rag_filtra_consulta_esqui`, `test_rag_recupera_guia_casamiento_noche`, `test_buscar_fichas_productos_cubre_todos_los_sacos` | Que una consulta ajena obtenga similitud `< 0.50` y lista vacía; que una consulta de casamiento recupere `GUIA-01`/`GUIA-04` con similitud `>= 0.50`; y que `buscar_fichas_productos` (`k=10`) devuelva los 7 sacos del catálogo (`S-001`..`S-007`). |
-| **Inventario y revalidación SQLite** | `test_sqlite_distingue_agotado_y_viable`, `test_revalidacion_presupuesto_al_reutilizar_tool_inventario` | Que `S-001` sea `agotado` en `L` y `viable` en `M`; y que `nodo_evaluar_decision` recalcule `viable`/`estado` contra el presupuesto real (`$100`) incluso si un `ToolMessage` previo vino sin tope (`presupuesto_maximo=0`). |
-| **Modelo ML** | `test_modelo_ml_asigna_mayor_puntaje_a_opcion_compatible` | Que el clasificador asigne mayor `compat_score` a `S-001` (saco formal de noche) que a `S-007` (saco beige informal) y devuelva los aportes por feature. |
-| **Extracción y reglas de dominio** | `test_normalizador_extrae_prenda_propia_talle_y_presupuesto`, `test_normalizador_detecta_negacion_color_y_liberacion`, `test_normalizador_multiples_prendas_y_variantes_talle_presupuesto`, `test_normalizador_respuestas_cortas_en_turno_2`, `test_advertencia_choque_prenda_propia_beige_de_noche`, `test_extracto_guia_omite_solo_titulo_y_conserva_explicacion` | Extracción de prenda propia simple y múltiple (incluyendo colores compuestos como `pantalon azul marino`), variantes de talle (`en L`, `uso M`), variantes de presupuesto (`no mas de 180`, `200.0`, `tengo 180`), respuestas cortas en turno 2 (`Casamiento de noche, saco, M, 200`), negación/liberación de color, advertencia de pantalón beige de noche y recorte correcto del cuerpo explicativo de las guías. |
-| **Guardrails y diagnóstico de bloqueos** | `test_validador_rechaza_euros_y_colores_inventados`, `test_diagnosticar_restriccion_alternativas_agotadas_y_color_descartado` | Rechazo de euros, colores inventados, menciones `"del JSON"` y tercera persona (`"El usuario..."`); y diferenciación correcta de `sin_mas_alternativas` y `color_descartado`. |
-| **Integración multi-turno end-to-end** | `test_flujos_conversacion_larga_casos_9_a_14`, `test_otra_alternativa_con_color_unico_informa_sin_mas_en_color` | Ejecución completa sobre el grafo de los 6 escenarios largos (26 turnos totales) verificando acciones y SKUs turno por turno, más el caso de regresión en que se pide otra alternativa teniendo fijado un color de único SKU (`S-004` verde oscuro → `sin_mas_en_color` → destrabe a `S-001`). |
+| RAG y umbral | `test_umbral_rag_filtra_consulta_esqui`, `test_rag_recupera_guia_casamiento_noche`, `test_buscar_fichas_productos_cubre_todos_los_sacos` | Filtran consultas fuera de tema (`< 0.50`), recuperan `GUIA-01`/`GUIA-04` (`>= 0.50`) y verifican que `buscar_fichas_productos` (`k=10`) cubra los 7 sacos (`S-001`..`S-007`). |
+| SQLite y presupuesto | `test_sqlite_distingue_agotado_y_viable`, `test_revalidacion_presupuesto_al_reutilizar_tool_inventario` | Distinguen `S-001` agotado en `L` vs. viable en `M`, y comprueban que `nodo_evaluar_decision` recalcula el presupuesto real (`$100`) aunque un `ToolMessage` haya venido con `presupuesto_maximo=0`. |
+| Modelo ML | `test_modelo_ml_asigna_mayor_puntaje_a_opcion_compatible` | Verifican que `S-001` (noche formal) saque mayor `compat_score` que `S-007` (beige informal) y devuelva los aportes por variable. |
+| Extracción y texto de guías | `test_normalizador_extrae_prenda_propia_talle_y_presupuesto`, `test_normalizador_detecta_negacion_color_y_liberacion`, `test_normalizador_multiples_prendas_y_variantes_talle_presupuesto`, `test_normalizador_respuestas_cortas_en_turno_2`, `test_advertencia_choque_prenda_propia_beige_de_noche`, `test_extracto_guia_omite_solo_titulo_y_conserva_explicacion` | Prueban prendas propias múltiples con colores compuestos (`pantalon azul marino`), variantes de talle (`en L`, `uso M`) y presupuesto (`no mas de 180`, `200.0`, `tengo 180`), respuestas cortas en turno 2, negación/liberación de color, advertencia por pantalón beige de noche y recorte correcto del cuerpo de las guías. |
+| Validador y bloqueos | `test_validador_rechaza_euros_y_colores_inventados`, `test_diagnosticar_restriccion_alternativas_agotadas_y_color_descartado` | Rechazan euros, colores inventados, menciones `"del JSON"` y tercera persona (`"El usuario..."`), y verifican los diagnósticos `sin_mas_alternativas` y `color_descartado`. |
+| Flujos multi-turno completos | `test_flujos_conversacion_larga_casos_9_a_14`, `test_otra_alternativa_con_color_unico_informa_sin_mas_en_color` | Corren los 6 escenarios largos (26 turnos en total) chequeando acciones y SKUs turno por turno, más el caso donde el usuario pide otra alternativa teniendo fijado un color con un solo producto (`S-004` verde oscuro → `sin_mas_en_color` → destrabe a `S-001`). |
 
-### 6.2 Benchmark conversacional de 14 casos y *LLM-as-a-judge* (`evaluacion.py`)
+### 6.2 Benchmark de 14 casos y juez LLM (`evaluacion.py`)
 
-Superando ampliamente el mínimo de 5 casos solicitado por el enunciado, se diseñó un benchmark de **14 escenarios** divididos en tres bloques:
-- **Casos 1 a 5 (escenarios base del enunciado):** caso típico con prenda propia (`1`), dato faltante (`2`), evidencia insuficiente en RAG (`3`), restricción de stock en color puntual (`4`) y restricción incumplida de presupuesto (`5`).
-- **Casos 6 a 8 (conversaciones de 2 turnos):** cambio de color y recorte de presupuesto (`6`), pedido de otra alternativa en talle `L` descartando agotado (`7`), y destrabe de stock combinado con negación de color (`8`).
-- **Casos 9 a 14 (conversaciones largas de 4 a 5 turnos):** flujo completo de dato faltante a conjunto con complemento (`9`), bloqueo de stock hasta agotar las 3 alternativas sin gris (`10`), negociación progresiva de presupuesto en vestidos (`11`), advertencia de choque estético + cambio de prenda + brecha en talle `XXL` (`12`), cambio de estación y evento con reordenamiento ML (`13`), e interrupción fuera de dominio con recuperación del hilo y cierre por evidencia insuficiente (`14`).
+El enunciado pedía al menos 5 casos. Planteamos **14 escenarios** para probar tanto situaciones puntuales como conversaciones sostenidas:
+- **Casos 1 a 5 (base):** típico con prenda propia (`1`), dato faltante (`2`), evidencia insuficiente al pedir ropa de esquí (`3`), stock agotado en talle `L` para `S-001` (`4`) y presupuesto insuficiente en vestido negro `V-001` (`5`).
+- **Casos 6 a 8 (2 turnos):** cambio de color y baja de presupuesto (`6`), pedido de alternativa en `L` descartando `S-001` agotado (`7`) y destrabe de stock negando el color gris (`8`).
+- **Casos 9 a 14 (4 a 5 turnos):** dato faltante hasta conjunto con complemento (`9`), stock agotado recorriendo 3 opciones sin gris hasta `sin_mas_alternativas` (`10`), negociación de presupuesto en vestidos en dos escalones (`11`), choque estético por pantalón beige + cambio de prenda + brecha en talle `XXL` (`12`), cambio de verano a invierno y luego a casamiento de día reordenando con ML (`13`), e interrupción con receta fuera de dominio recuperando luego el hilo y cerrando con esquí (`14`).
 
-Cada caso se evalúa doblemente:
-1. **Validación estructural determinista (`validar_estructuralmente`):** verifica acción esperada, ausencia de divisas ajenas, uso de tools, ausencia de SKUs cuando corresponde frenar, stock positivo, respeto de talle y presupuesto, cita válida de `[GUIA-XX]`, distinción de prenda propia, no repetición de SKU y consistencia turno por turno (`acciones_por_turno`, `sku_por_turno`, `turnos_skus_distintos`, `complemento_esperado` y `advertencia_choque_turno1`).
-2. **Evaluador *LLM-as-a-judge*:** ejecuta `qwen2.5:3b` (`temperature=0`, `format="json"`) con una rúbrica explícita que califica `fidelidad` y `accion_adecuada` en `{cumple: 1.0, parcial: 0.5, incumple: 0.0}` y exige una justificación textual; se considera aprobado por el juez cuando ambos puntajes son `>= 0.5`. El prompt literal del juez queda almacenado en `resultados_evaluacion.json`.
+Cada caso pasa por dos chequeos:
+1. **Validación estructural en Python:** controla acción ejecutada, ausencia de monedas ajenas, uso de tools, ausencia de SKUs cuando corresponde frenar, stock mayor a 0, respeto de talle y presupuesto, cita `[GUIA-XX]` válida, distinción de prenda propia, no repetición de SKU y coincidencia de acciones/SKUs en cada turno intermedio.
+2. **Juez LLM (`qwen2.5:3b`, `temperature=0`, salida JSON):** evalúa `fidelidad` y `accion_adecuada` con puntajes `1.0` (`cumple`), `0.5` (`parcial`) o `0.0` (`incumple`) y escribe una justificación breve. El prompt exacto del juez queda guardado en `resultados_evaluacion.json`.
 
 ---
 
-## 7. Análisis de Resultados y Hallazgos
+## 7. Análisis de resultados y hallazgos
 
-### 7.1 Evaluación de recuperación RAG
+### 7.1 Métricas de recuperación RAG
 
-Sobre 8 consultas de dominio (una por guía) y 3 consultas fuera de dominio:
-- **`Recall@3 = 1.0000`** (en el 100% de las consultas la guía esperada figura entre las 3 recuperadas).
-- **`MRR@3 = 0.9375`** (la guía esperada aparece en 1.º lugar en 7 de 8 consultas y en 2.º lugar en la restante).
-- **Separación de similitud:** mínimo dentro del dominio = **`0.5206`**; máximo fuera de dominio = **`0.4694`** → margen limpio para fijar `RAG_MIN_SIMILARITY = 0.50`.
+Sobre 8 consultas de guías y 3 consultas fuera de dominio:
+- **`Recall@3 = 1.0000`** (en las 8 consultas la guía correcta salió entre las 3 recuperadas).
+- **`MRR@3 = 0.9375`** (en 7 de 8 consultas apareció primera y en 1 segunda).
+- **Similitud coseno:** mínima dentro del dominio = **`0.5206`**; máxima fuera de dominio = **`0.4694`**. Eso confirmó que el corte en `0.50` separa bien ambos grupos.
 
 ### 7.2 Resultados del benchmark de 14 casos (`resultados_evaluacion.json`)
 
-- **Tests automáticos (`pytest`):** **`16 / 16` aprobados**.
-- **Validación estructural del benchmark:** **`14 / 14` aprobados (`100%`)**.
-- **Acuerdo juez LLM (`qwen2.5:3b`) vs. validación estructural:** **`100%` (`14 / 14` aprobados)**.
+- **`pytest -v`:** **`16 / 16` aprobados**.
+- **Validación estructural:** **`14 / 14` aprobados (`100%`)**.
+- **Acuerdo juez `qwen2.5:3b` vs. estructural:** **`100%` (`14 / 14` aprobados)**.
 
-| Caso | Escenario | Traza / Acción final | Tools decididas por LLM (turno final) | Validación estructural | Juez LLM (Fid. / Acc.) | Revisión manual |
+| Caso | Escenario | Traza / Acción final | Tools decididas por LLM (turno final) | Estructural | Juez (Fid. / Acc.) | Revisión manual |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | 1 | Típico con pantalón negro propio | `recomendar` (`S-001`, M, `$150`) | `buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario` | Aprobado | `1.0 / 1.0` | Separa prenda propia, verifica 5 u., explica criterio y cita `[GUIA-04]` y `[GUIA-01]`. |
 | 2 | Dato faltante (*"fiesta el sábado"*) | `preguntar_datos` | `buscar_estilo` | Aprobado | `1.0 / 1.0` | Pide evento, prenda, talle y presupuesto sin listar SKUs. |
-| 3 | Evidencia insuficiente (esquiar) | `evidencia_insuficiente` | `buscar_estilo` | Aprobado | `1.0 / 1.0` | Frena la recomendación e informa el alcance del catálogo. |
-| 4 | Stock agotado (`S-001` talle L) | `sin_viables` (`stock`, origen `llm`) | `buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario` | Aprobado | `1.0 / 1.0` | Redactado directamente por `1.5b`: informa stock 0 en `L`, ofrece `S-003` (`$175`) y `S-005` (`$130`) y repregunta. |
-| 5 | Presupuesto insuficiente (`V-001` S con `$100`) | `sin_viables` (`presupuesto`) | `buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario` | Aprobado | `1.0 / 1.0` | Identifica el bloqueo (`$100` vs. `V-001` `$200` y `V-003` `$145`) y pregunta si sube el tope. |
+| 3 | Evidencia insuficiente (esquiar) | `evidencia_insuficiente` | `buscar_estilo` | Aprobado | `1.0 / 1.0` | Frena la recomendación y aclara qué cubre el catálogo. |
+| 4 | Stock agotado (`S-001` talle L) | `sin_viables` (`stock`, origen `llm`) | `buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario` | Aprobado | `1.0 / 1.0` | Redactado directo por `1.5b`: informa stock 0 en `L`, ofrece `S-003` (`$175`) y `S-005` (`$130`) y repregunta. |
+| 5 | Presupuesto insuficiente (`V-001` S con `$100`) | `sin_viables` (`presupuesto`) | `buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario` | Aprobado | `1.0 / 1.0` | Identifica el freno (`$100` vs. `V-001` `$200` y `V-003` `$145`) y pregunta si sube el tope. |
 | 6 | Multi-turno (2 t.): verde oscuro y baja a `$170` | `recomendar` (`S-004`, M, `$160`) | `buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario` | Aprobado | `0.5 / 1.0` | Conserva evento, talle `M` y pantalón negro del turno 1, respeta `$170` y cita `[GUIA-04]`. |
 | 7 | Multi-turno (2 t.): otra alternativa en L | `recomendar` (`S-005`, L, `$130`) | `buscar_estilo` *(respaldo completó)* | Aprobado | `0.5 / 0.5` | Excluye SKU del turno 1 y propone `S-005` (`$130 <= $200`) citando `[GUIA-04]` y `[GUIA-01]`. |
 | 8 | Multi-turno (2 t.): destrabe de stock sin gris | `T1:stock (llm)` → `T2:S-003` (L, `$175`) | `buscar_estilo` *(respaldo completó)* | Aprobado | `0.5 / 0.5` | Libera azul marino agotado, excluye grises y recomienda `S-003` negro. |
-| 9 | Largo (5 t.): dato faltante → complemento | `T1:preguntar` → `T2:S-001` → `T3:S-004` → `T4:S-001 (llm)` → `T5:S-001 + C-001` (`$200 <= $210`) | `buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario` | Aprobado | `1.0 / 1.0` | Flujo integral perfecto con 3 tools decididas por el LLM y complemento `C-001` verificado. |
+| 9 | Largo (5 t.): dato faltante → complemento | `T1:preguntar` → `T2:S-001` → `T3:S-004` → `T4:S-001 (llm)` → `T5:S-001 + C-001` (`$200 <= $210`) | `buscar_estilo`, `buscar_fichas_productos`, `consultar_inventario` | Aprobado | `1.0 / 1.0` | Flujo completo con las 3 tools decididas por el LLM y complemento `C-001` verificado. |
 | 10 | Largo (5 t.): stock → 3 opciones sin gris → agotamiento | `T1:stock` → `T2:S-003 (llm)` → `T3:S-004` → `T4:S-007` → `T5:sin_mas_alternativas` | `buscar_estilo` *(respaldo completó)* | Aprobado | `0.5 / 0.5` | Recorre los 3 sacos viables sin repetir SKUs ni usar gris y en T5 diagnostica `sin_mas_alternativas`. |
-| 11 | Largo (4 t.): negociación progresiva en vestidos | `T1:presupuesto` → `T2:V-003` (`$145`) → `T3:V-002` (`$220`) → `T4:V-001` (`$200`) | `buscar_estilo` *(respaldo completó)* | Aprobado | `0.5 / 0.5` | Trayectoria exacta en talle `S` *(auditoría del juez: `3b` se contradijo afirmando que "`$200` no coincide con `$200`")*. |
-| 12 | Largo (4 t.): choque beige + cambio prenda + XXL | `T1:S-006 (adv. beige)` → `T2:P-001` → `T3:presupuesto XXL` → `T4:S-005` (XXL, `$210`) | `buscar_estilo` *(respaldo completó)* | Aprobado | `0.5 / 0.5` | Advierte choque estético en T1, cambia a pantalón en T2 y evidencia en vivo la brecha XXL (`$200` vs. `$210`). |
-| 13 | Largo (4 t.): cambio estación/evento + ML | `T1:S-001` (verano) → `T2:S-006` (invierno) → `T3:S-002` (día) → `T4:S-004` | `buscar_estilo` *(respaldo completó)* | Aprobado | `0.5 / 0.5` | Reordena correctamente ante cada cambio de contexto y entrega alternativa distinta en T4 citando `[GUIA-02]`. |
-| 14 | Largo (4 t.): desvío fuera de dominio + recuperación | `T1:S-005` → `T2:fuera_de_dominio` → `T3:S-004` → `T4:evidencia_insuficiente` | `buscar_estilo` | Aprobado | `0.5 / 0.5` | Rechaza receta en T2 conservando memoria, retoma con `S-004` en T3 y frena ante esquí en T4 sin listar SKUs. |
+| 11 | Largo (4 t.): negociación en vestidos | `T1:presupuesto` → `T2:V-003` (`$145`) → `T3:V-002` (`$220`) → `T4:V-001` (`$200`) | `buscar_estilo` *(respaldo completó)* | Aprobado | `0.5 / 0.5` | Cumple toda la secuencia en `S` *(en revisión manual vimos que el juez `3b` se contradijo diciendo que "`$200` no coincide con `$200`")*. |
+| 12 | Largo (4 t.): choque beige + cambio prenda + XXL | `T1:S-006 (adv. beige)` → `T2:P-001` → `T3:presupuesto XXL` → `T4:S-005` (XXL, `$210`) | `buscar_estilo` *(respaldo completó)* | Aprobado | `0.5 / 0.5` | Advierte el choque estético en T1, cambia a pantalón en T2 y muestra en vivo la brecha XXL (`$200` vs. `$210`). |
+| 13 | Largo (4 t.): cambio estación/evento + ML | `T1:S-001` (verano) → `T2:S-006` (invierno) → `T3:S-002` (día) → `T4:S-004` | `buscar_estilo` *(respaldo completó)* | Aprobado | `0.5 / 0.5` | Reordena en cada cambio de contexto y entrega otra opción en T4 citando `[GUIA-02]`. |
+| 14 | Largo (4 t.): desvío fuera de dominio + recuperación | `T1:S-005` → `T2:fuera_de_dominio` → `T3:S-004` → `T4:evidencia_insuficiente` | `buscar_estilo` | Aprobado | `0.5 / 0.5` | Rechaza la receta en T2 sin perder memoria, retoma con `S-004` en T3 y frena ante esquí en T4. |
 
-### 7.3 Desempeño del modelo de Machine Learning (`data/metricas_ml.json`)
+### 7.3 Métricas del modelo de ML (`data/metricas_ml.json`)
 
-Evaluado sobre las 120 muestras de test estratificadas (`64` verdaderos negativos, `6` falsos positivos, `4` falsos negativos y `46` verdaderos positivos):
+Sobre los 120 pares de test (`64` verdaderos negativos, `6` falsos positivos, `4` falsos negativos y `46` verdaderos positivos):
 
-| Métrica (test) | Valor |
+| Métrica en test | Resultado |
 | :--- | :--- |
-| **Accuracy** | `0.9167` |
-| **Precision** | `0.8846` |
-| **Recall** | `0.9200` |
-| **F1-score** | `0.9020` |
-| **ROC-AUC** | `0.9531` |
+| Accuracy | `0.9167` |
+| Precision | `0.8846` |
+| Recall | `0.9200` |
+| F1-score | `0.9020` |
+| ROC-AUC | `0.9531` |
 
-### 7.4 Comparación de ordenamientos (`resultados_extension.json`)
+### 7.4 Comparación de rankings sobre 20 consultas (`resultados_extension.json`)
 
-Sobre 20 consultas de prueba que combinan distintos eventos, estaciones, talles, presupuestos y prendas propias:
-
-| Método de ordenamiento | `NDCG@3` | Tasa de 1.º candidato viable | Correlación `Kendall Tau` promedio |
+| Estrategia de ordenamiento | `NDCG@3` | 1.º candidato viable | `Kendall Tau` promedio |
 | :--- | :--- | :--- | :--- |
-| **Búsqueda semántica pura (ChromaDB)** | `0.6846` | `80.0%` | — |
-| **Compatibilidad ML + filtro estructurado SQLite** | **`0.9748`** | **`100.0%`** | `0.3524` |
+| Búsqueda semántica pura (ChromaDB) | `0.6846` | `80.0%` | — |
+| Compatibilidad ML + filtro SQLite | **`0.9748`** | **`100.0%`** | `0.3524` |
 
-La ganancia de **`+0.2902` en `NDCG@3`** y el salto al **`100%`** en viabilidad del primer resultado prueban que la similitud textual sola no alcanza para recomendar inventario real (en 1 de cada 5 consultas ubicaba primero una prenda agotada o fuera de presupuesto). El `Kendall Tau = 0.3524` confirma además que el puntaje ML produce un reordenamiento sustancial de los candidatos.
+Ordenar solo por similitud de texto dejó un producto agotado o fuera de presupuesto en primer lugar en el 20% de las consultas. Al sumar el filtro de inventario y el puntaje ML, `NDCG@3` subió de `0.6846` a `0.9748` y el 100% de las consultas tuvo una primera opción realmente comprable. El `Kendall Tau = 0.3524` confirma que el orden cambia de manera marcada frente al RAG puro.
 
 ### 7.5 Explicabilidad global y local
 
-| Feature | Coeficiente estandarizado | Importancia por permutación (`ROC-AUC`) | Aporte local *log-odds* (ejemplo `S-001`, M, `$150`) |
+| Variable | Coeficiente estandarizado | Importancia por permutación (`ROC-AUC`) | Aporte local *log-odds* (`S-001`, M, `$150`) |
 | :--- | :--- | :--- | :--- |
 | `coincide_ocasion` | `2.6251` | `0.2809` | `+1.8302` |
 | `ajuste_presupuesto` | `1.8327` | `0.1346` | `+1.0947` |
@@ -304,42 +285,41 @@ La ganancia de **`+0.2902` en `NDCG@3`** y el salto al **`100%`** en viabilidad 
 | `combina_color_propia` | `0.4914` | `0.0053` | `+0.7786` |
 | `similitud_semantica` | `0.2022` | `0.0027` | `+0.1137` |
 
-Para el ejemplo local (`S-001` en casamiento de noche en verano con pantalón negro propio y presupuesto `$200`), el clasificador estima una probabilidad de compatibilidad de **`0.9824`**, explicada principalmente por la coincidencia exacta de ocasión y el margen de presupuesto.
+En el ejemplo local (`S-001` para casamiento de noche en verano con pantalón negro y presupuesto `$200`), el modelo calcula una probabilidad de **`0.9824`**, explicada principalmente por la coincidencia de ocasión y el ajuste al presupuesto.
 
-### 7.6 Análisis de *fairness* por grupo de talle (`fairlearn.metrics.MetricFrame`)
+### 7.6 Análisis de *fairness* por grupo de talle (`fairlearn`)
 
-Evaluado sobre 30 consultas (5 talles × 6 combinaciones de prenda y presupuesto):
+Sobre 30 combinaciones de talle, prenda y presupuesto:
 
-| Grupo de talle | Consultas evaluadas | Tasa de cobertura viable | Precio mínimo promedio |
+| Grupo de talle | Consultas | Cobertura con opción viable | Precio mínimo promedio |
 | :--- | :--- | :--- | :--- |
-| **Estándar (`S-M-L`)** | `18` | **`100.0%`** | **`$106.67`** |
-| **Grande (`XL-XXL`)** | `12` | **`25.0%`** | **`$157.67`** |
+| Estándar (`S-M-L`) | `18` | **`100.0%`** | **`$106.67`** |
+| Grande (`XL-XXL`) | `12` | **`25.0%`** | **`$157.67`** |
 
-- **Brecha de cobertura entre grupos:** **`0.75`**.
-- **Diagnóstico:** el sesgo no se origina en los pesos del clasificador ML (que no recibe el talle como *feature*), sino directamente en los **datos del inventario**: las variantes `XL` y `XXL` tienen menos unidades cargadas y recargos de precio, lo que impacta la cobertura real ofrecida al usuario (evidenciado también en el Caso 12).
+La brecha entre grupos es **`0.75`**. El sesgo no viene del clasificador ML (el talle ni siquiera entra como variable del modelo), sino directamente del inventario cargado: en `XL` y `XXL` hay menos variantes con stock y precios más altos.
 
 ### 7.7 Hallazgos concretos de la evaluación
 
-1. **Impacto del tamaño del LLM en *tool calling* y en *LLM-as-a-judge*:** usar `qwen2.5:1.5b` como evaluador producía falsos negativos severos (`25%` de acuerdo con la validación estructural); separar el juez en `qwen2.5:3b` elevó el acuerdo al **`100%` (`14/14`)** manteniendo baja latencia en el asistente. No obstante, la auditoría manual de los casos largos (especialmente Caso 11) mostró que un juez de `3B` todavía comete errores de lectura sobre historiales extensos (contradiciéndose sobre precios presentes en el texto), lo que demuestra la necesidad de combinar evaluación automática determinista, *LLM-as-a-judge* y revisión humana.
-2. **Sensibilidad del umbral coseno al idioma del modelo de embeddings:** `all-MiniLM-L6-v2` asigna similitudes base relativamente altas a oraciones en español fuera de dominio (hasta `0.4694`); calibrar el corte empíricamente en `0.50` resultó determinante para eliminar recomendaciones espurias sin perjudicar el `Recall@3 = 1.00`.
-3. **Valor práctico del respaldo determinista y la trazabilidad (`origen_respuesta`):** en modelos locales de `1.5B` parámetros, el agente invoca las 3 `@tool` en pedidos completos (Casos 1, 4, 5, 6 y 9) y redacta respuestas válidas directamente en varios turnos (Caso 4, Caso 8 T1, Caso 9 T4, Caso 10 T2), pero puede omitir herramientas secundarias en turnos cortos de seguimiento; mantener el respaldo determinista y la revalidación de presupuesto en `evaluar_decision` garantizó **cero alucinaciones de stock o precio** en toda la batería de pruebas.
-4. **Equidad dependiente de los datos:** la auditoría con `Fairlearn` confirmó que un sistema puede tener un modelo de ML imparcial y aun así exhibir una brecha severa (`0.75`) hacia talles grandes por desbalance de inventario.
+1. **Separación entre asistente (`1.5b`) y juez (`3b`) + revisión manual:** al principio probamos usar `qwen2.5:1.5b` también como juez y dio muchos falsos negativos (`25%` de acuerdo con los chequeos estructurales). Pasar el juez a `qwen2.5:3b` subió el acuerdo al `100%` (`14/14`) sin sobrecargar la RAM del asistente. Aun así, al revisar a mano las conversaciones de 4 y 5 turnos vimos que el juez de 3B bajó varios puntajes a `0.5` con errores de lectura (en el Caso 11 dijo que `$200` no coincidía con `$200`). Eso confirmó por qué conviene combinar chequeos automáticos deterministas, juez LLM y revisión humana.
+2. **Calibración empírica del umbral RAG:** medir las similitudes reales de `all-MiniLM-L6-v2` en español (`0.5206` dentro de dominio vs. `0.4694` fuera) evitó recomendar prendas de fiesta para actividades ajenas como esquiar o una despedida de soltero sin perder recall en los eventos válidos.
+3. **Respaldo determinista en modelos chicos:** `qwen2.5:1.5b` invoca las 3 tools en los pedidos completos (Casos 1, 4, 5, 6 y 9) y redacta respuestas válidas en varios turnos (Caso 4, Caso 8 T1, Caso 9 T4, Caso 10 T2), pero en turnos cortos de seguimiento puede quedarse solo en `buscar_estilo`. Mantener el respaldo en `evaluar_decision` y el validador de salida evitó alucinaciones de stock o precio en toda la batería.
+4. **Brechas en los datos de inventario:** el análisis con `Fairlearn` mostró que aunque el modelo ML sea parejo, el servicio igual puede resultar desigual para talles `XL` y `XXL` si la base de stock está desbalanceada.
 
 ---
 
-## 8. Limitaciones y Trabajo Futuro
+## 8. Limitaciones y trabajo futuro
 
-- **Escala y origen sintético de los datos:** el catálogo (16 productos / 58 variantes), las 8 guías y el dataset de 600 pares del clasificador fueron construidos para demostración académica; en un entorno productivo deberían reemplazarse por un catálogo real y registros históricos de compras/aceptación para reentrenar el modelo de compatibilidad.
-- **Persistencia en memoria de sesiones:** `InMemorySaver` mantiene la memoria conversacional durante la ejecución activa pero se reinicia al cerrar Streamlit; para producción convendría migrar a `SqliteSaver` o a una base documental NoSQL (por ejemplo MongoDB) para conservar historiales de usuario entre sesiones.
-- **Embeddings mayormente en inglés:** `all-MiniLM-L6-v2` funciona bien sobre el corpus actual tras calibrar el umbral en `0.50`, pero para ampliar el catálogo con jerga regional y sinónimos en español (por ejemplo eventos informales no listados literalmente) convendría migrar a un modelo multilingüe como `paraphrase-multilingual-MiniLM-L12-v2`.
-- **Capacidad del modelo local liviano (`1.5B`):** elegido para correr de forma fluida en notebooks de 8 GB de RAM, depende del respaldo determinista en turnos cortos y del validador de salida para evitar desvíos de formato; en infraestructura con mayor memoria o GPU, modelos de `7B`+ mejorarían la fluidez conversacional y la autonomía de *tool calling* en diálogos largos.
+- **Datos sintéticos y escala acotada:** el catálogo (16 productos / 58 variantes), las 8 guías y las 600 filas de entrenamiento son sintéticos para fines académicos. Para pasar a un caso real habría que conectar el catálogo de una tienda y entrenar el clasificador con datos históricos de compras o aceptación de recomendaciones.
+- **Memoria en RAM:** `InMemorySaver` conserva las conversaciones mientras corre Streamlit, pero se borra al reiniciar el proceso. Como paso siguiente se podría cambiar el checkpointer a `SqliteSaver` o a una base NoSQL (por ejemplo MongoDB) para persistir sesiones entre reinicios.
+- **Embeddings pensados sobre todo para inglés:** `all-MiniLM-L6-v2` funcionó bien una vez calibrado el umbral en `0.50`, pero si el catálogo creciera con más eventos informales y sinónimos en español convendría pasar a un modelo multilingüe como `paraphrase-multilingual-MiniLM-L12-v2`.
+- **Modelo local liviano (`1.5B`):** se eligió `qwen2.5:1.5b` para poder correr todo localmente en 8 GB de RAM. En una máquina con más memoria o GPU, modelos de `7B` en adelante darían más naturalidad en la redacción y menos dependencia del respaldo determinista en turnos cortos.
 
 ---
 
 ## 9. Conclusiones
 
-El trabajo demuestra que es viable construir un **asistente conversacional de vestuario verificable, reproducible y completamente local** combinando LangGraph, LangChain, Ollama, ChromaDB, SQLite y scikit-learn. Frente a un enfoque puramente generativo o a una búsqueda semántica aislada, la arquitectura agéntica híbrida permitió:
+El desarrollo permitió comprobar en la práctica cómo integrar agentes con LLMs locales, RAG, bases de datos estructuradas y Machine Learning en una misma aplicación verificable:
 
-- **Garantizar respuestas verificables:** el 100% de las recomendaciones y diagnósticos en los 14 casos del benchmark (y 16 tests automáticos) respetaron stock real, talle, presupuesto y citas de guías `[GUIA-XX]`, frenando cuando faltan datos o evidencia.
-- **Demostrar mejora medible mediante Machine Learning:** pasar de búsqueda semántica pura a compatibilidad ML + filtro de inventario elevó `NDCG@3` de `0.6846` a `0.9748` y llevó la viabilidad del primer candidato del `80%` al `100%`, con explicaciones auditables a nivel global y local.
-- **Visibilizar sesgos y límites reales con rigor metodológico:** la evaluación combinada (métricas RAG, validación estructural, *LLM-as-a-judge* con auditoría manual y *fairness* con `Fairlearn`) permitió detectar tanto las limitaciones de modelos evaluadores chicos en historiales largos como la brecha de disponibilidad en talles grandes (`0.75`), dejando evidencia concreta y trazable en el repositorio y en la interfaz de Streamlit.
+- Pasar de un loop ReAct abierto a un grafo controlado en LangGraph resolvió los fallos principales de la primera iteración (recomendaciones sin evidencia, respuestas sin pedir datos faltantes y pérdida de contexto entre turnos), logrando **`16/16` tests** y **`14/14` casos** aprobados con verificación real de stock, talle, presupuesto y citas `[GUIA-XX]`.
+- Incorporar el clasificador `LogisticRegression` sobre el filtro de SQLite mejoró el ranking frente a la búsqueda semántica pura (`NDCG@3` de `0.6846` a `0.9748` y 1.º candidato viable del `80%` al `100%`), y permitió explicar tanto a nivel global como local por qué se prioriza una prenda sobre otra.
+- Sumar evaluación automática, juez LLM con auditoría manual y *fairness* con `Fairlearn` nos dejó ver límites reales que no aparecen mirando solo el chat: la fragilidad de jueces LLM chicos en conversaciones largas y el impacto directo del desbalance de stock en talles grandes (`XL-XXL`).

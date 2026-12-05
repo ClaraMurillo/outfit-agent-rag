@@ -2,7 +2,7 @@
 
 Prueba de concepto en Python de un asistente conversacional de vestuario que combina **LangGraph**, **LangChain + Ollama**, **RAG (ChromaDB)**, verificación de stock en **SQLite**, un clasificador de compatibilidad en **scikit-learn** y análisis de equidad con **Fairlearn**.
 
-- **Diplomatura Universitaria en Inteligencia Artificial · Módulo 6**
+- **Diplomatura Universitaria en Inteligencia Artificial - Módulo 6**
 - **Integrantes:** Juan Ignacio Sampedro, Clara Murillo y Juan Cruz Muñóz
 - **Documentación del proyecto:**
   - Informe técnico completo (arquitectura, capturas de la interfaz, detalle de tests, análisis de resultados, limitaciones y conclusiones): **[INFORME.md](INFORME.md)**
@@ -67,7 +67,7 @@ Abrir **`http://localhost:8501`** en el navegador. La interfaz incluye barra lat
 ## Validación y pruebas
 
 ```powershell
-# 16 tests unitarios y de integracion (RAG, SQLite, ML, guardrails y flujos multi-turno)
+# 16 tests unitarios y de integracion (RAG, SQLite, ML, validaciones y flujos multi-turno)
 pytest -v
 
 # Comparacion de rankings (NDCG@3 / Kendall Tau), explicabilidad y fairness (20 escenarios)

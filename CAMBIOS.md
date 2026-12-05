@@ -86,91 +86,76 @@ Rehicimos `evaluacion.py` con 7 casos (los 5 originales más 2 conversaciones de
 
 ---
 
-# Tercera iteración: conexión real de tools, validación de salida y separación asistente/juez
+# Tercera iteración: conexión real de tools, limpieza de respuestas y separación asistente/juez
 
 ## 10. Invocación completa de `@tool` y reutilización de `ToolMessage` en `agent.py`
 
 **Qué pasaba:**
-Al analizar el comportamiento del grafo con `ToolNode`, detectamos dos problemas: por un lado, el modelo liviano (`qwen2.5:1.5b`) solo invocaba `buscar_estilo` y frenaba antes de llamar a `buscar_fichas_productos` y `consultar_inventario`; por otro, `nodo_evaluar_decision` descartaba el contenido de los `ToolMessage` devueltos por `ToolNode` y volvía a ejecutar las consultas a ChromaDB y SQLite por separado.
+Al revisar cómo funcionaba el grafo con `ToolNode`, vimos dos cosas: por un lado, el modelo liviano (`qwen2.5:1.5b`) llamaba a `buscar_estilo` y frenaba antes de invocar `buscar_fichas_productos` y `consultar_inventario`; por otro, `nodo_evaluar_decision` ignoraba los `ToolMessage` devueltos por `ToolNode` y repetía las consultas a ChromaDB y SQLite por su cuenta.
 
 **Qué hicimos y por qué:**
-- En `nodo_agente_tools` calculamos y pasamos explícitamente `tools_pendientes` en el estado enviado al LLM, indicándole que no responda texto libre mientras queden herramientas pendientes. Con este ajuste, incluso `qwen2.5:1.5b` pasó a invocar las tres tools (`buscar_estilo`, `buscar_fichas_productos` y `consultar_inventario`) en los casos completos (1, 4, 5 y 6).
-- En `nodo_evaluar_decision` guardamos las salidas de cada `ToolMessage` en `salidas_tools` y parseamos directamente los JSON devueltos por `buscar_fichas_productos` y `consultar_inventario` (verificando coincidencia de `tipo` y `talle`), dejando las llamadas directas únicamente como respaldo determinista cuando el modelo omite alguna tool.
+- En `nodo_agente_tools` pasamos la lista `tools_pendientes` dentro del estado enviado al LLM y le indicamos que no escriba texto libre mientras queden herramientas sin ejecutar. Con eso `qwen2.5:1.5b` empezó a llamar a las tres tools (`buscar_estilo`, `buscar_fichas_productos` y `consultar_inventario`) en los pedidos completos (Casos 1, 4, 5, 6 y 9).
+- En `nodo_evaluar_decision` guardamos las respuestas de cada `ToolMessage` en `salidas_tools` y parseamos los JSON devueltos por `buscar_fichas_productos` y `consultar_inventario`, dejando las llamadas directas solo como respaldo cuando el modelo saltea alguna tool.
 
 ## 11. Limpieza de citas, claves internas y talle obligatorio en `agent.py`
 
 **Qué pasaba:**
-Al auditar las salidas observadas en `resultados_evaluacion.json` aparecieron tres detalles finos:
-1. `_normalizar_citas_guia` generaba doble corchete (`[[GUIA-04]]`) cuando el LLM ya incluía corchetes en la cita.
-2. Al enviar `"advertencia_prenda_propia": null` y `"candidato_descartado_por_stock": null` en el JSON de hechos, el modelo copiaba literalmente esos nombres internos en la respuesta al usuario.
-3. En el Caso 7, la recomendación mencionaba el SKU `S-005` y el precio `$130`, pero omitía explicitar el talle (`L`) en el texto final.
+Al leer las respuestas guardadas en `resultados_evaluacion.json` encontramos tres detalles molestos:
+1. `_normalizar_citas_guia` generaba doble corchete (`[[GUIA-04]]`) cuando el LLM ya ponía corchetes.
+2. Al pasar `"advertencia_prenda_propia": null` y `"candidato_descartado_por_stock": null` en el JSON de hechos, el modelo copiaba esos nombres internos en el mensaje al usuario.
+3. En el Caso 7, la recomendación incluía `S-005` y `$130`, pero se olvidaba de escribir el talle (`L`).
 
 **Qué hicimos y por qué:**
-- Ajustamos el regex de `_normalizar_citas_guia` (`\[?\b(?:gu[ií]a|GUIA)[\s\-]*0?([1-8])\b\]?`) para evitar corchetes duplicados.
-- Omitimos del diccionario `hechos` las claves opcionales cuando son `None`, reescribimos el prompt en lenguaje natural y bloqueamos nombres internos (`advertencia_prenda`, `candidato_descartado`, `id_producto`) dentro de `_validar_salida_rigurosa`.
-- Sumamos la validación `talle_ok` en `nodo_generar_respuesta` para exigir que el talle disponible aparezca explícito en toda recomendación (activando el respaldo determinista si el LLM lo omite).
+- Ajustamos el regex de `_normalizar_citas_guia` (`\[?\b(?:gu[ií]a|GUIA)[\s\-]*0?([1-8])\b\]?`) para no duplicar corchetes.
+- Sacamos del diccionario de hechos las claves opcionales cuando son `None` y bloqueamos nombres internos (`advertencia_prenda`, `candidato_descartado`, `id_producto`) en `_validar_salida_rigurosa`.
+- Agregamos `talle_ok` en `nodo_generar_respuesta` para exigir que el talle figure siempre en la respuesta.
 
 ## 12. Separación del modelo asistente y el modelo juez en `.env` y `evaluacion.py`
 
 **Qué pasaba:**
-En una notebook con 8 GB de RAM, correr `qwen2.5:1.5b` hace que el asistente responda rápido y sin trabar el equipo, pero usarlo también como *LLM-as-a-judge* producía muchos falsos negativos (`acuerdo_juez_vs_estructural = 0.25`, reprobando 6 de 8 casos correctos con motivos repetitivos). Al probar con `qwen2.5:3b`, el acuerdo del juez subió a `1.0` (`8/8`), demostrando que el cuello de botella estaba en el tamaño del juez.
+En una notebook con 8 GB de RAM, `qwen2.5:1.5b` responde rápido como asistente, pero usarlo también como *LLM-as-a-judge* generaba muchos falsos negativos (`acuerdo = 0.25`, reprobando 6 de 8 casos correctos con motivos repetidos). Al probar `qwen2.5:3b` como juez, el acuerdo subió a `1.0`, confirmando que el problema estaba en el tamaño del modelo evaluador.
 
 **Qué hicimos y por qué:**
-Separamos la configuración en dos variables de entorno en `.env` y `.env.example`:
-- `OLLAMA_MODEL=qwen2.5:1.5b` para el asistente conversacional (`agent.py` y `app.py`), priorizando velocidad y bajo consumo de memoria en equipos de 8 GB de RAM.
-- `OLLAMA_JUDGE_MODEL=qwen2.5:3b` para el evaluador en `evaluacion.py` (con fallback a `OLLAMA_MODEL` si no se define), registrando ambos modelos en el resumen de `resultados_evaluacion.json`. Además de mejorar la calibración del juez, evita evaluar un modelo con exactamente el mismo modelo.
+Separamos las variables en `.env` y `.env.example`:
+- `OLLAMA_MODEL=qwen2.5:1.5b` para el asistente (`agent.py` y `app.py`), manteniendo bajo consumo de RAM.
+- `OLLAMA_JUDGE_MODEL=qwen2.5:3b` para el evaluador en `evaluacion.py` (si no se define, usa `OLLAMA_MODEL`), dejando registrados ambos modelos en `resultados_evaluacion.json`.
 
-## 13. Ampliación del benchmark, extensión y sincronización del `README.md`
+## 13. Ampliación del benchmark, extensión y ajuste del `README.md`
 
 **Qué pasaba:**
-El código ya incorporaba el Caso 8 multi-turno (destrabe de stock + negación de color) en `evaluacion.py` y 20 escenarios con `Kendall Tau` en `analisis_extension.py`, pero el `README.md` todavía reflejaba el diagrama viejo sin `ToolNode`, 7 casos de benchmark y 15 consultas de extensión.
+El código ya tenía el Caso 8 multi-turno en `evaluacion.py` y 20 escenarios con `Kendall Tau` en `analisis_extension.py`, pero el `README.md` seguía mostrando el diagrama anterior sin `ToolNode`, 7 casos y 15 consultas de extensión.
 
 **Qué hicimos y por qué:**
-Sincronizamos `README.md` con la arquitectura real del grafo en `agent.py`, la tabla completa de 8 casos, las métricas actualizadas de la extensión (20 consultas: `NDCG@3` de `0.6846` en semántica pura vs. `0.9748` en ML + stock, `Kendall Tau = 0.3524`) y la auditoría manual de los veredictos del juez.
+Actualizamos el diagrama, los casos y las métricas de la extensión (20 consultas: `NDCG@3` de `0.6846` en semántica pura vs. `0.9748` en ML + stock, `Kendall Tau = 0.3524`).
 
 ---
 
-# Cuarta iteración: endurecimiento de validaciones, cobertura de tests y sincronización final
+# Cuarta iteración: ajustes de validación, conversaciones largas e informe
 
-## 14. Correcciones de bugs en `agent.py`, `tools.py` y `app.py`
+## 14. Correcciones en `agent.py`, `tools.py` y `app.py`
 
 **Qué pasaba:**
-Al auditar en detalle el código y las salidas de la tercera iteración detectamos seis detalles técnicos a corregir:
-1. En `nodo_evaluar_decision`, al reutilizar el JSON devuelto por `consultar_inventario`, se validaba `tipo` y `talle` pero no se recalculaban `viable` ni `estado` contra el `presupuesto` real de `preferencias` (si el LLM omitía `presupuesto_maximo`, podían pasar filas por encima del tope).
-2. En `tools.py`, `buscar_fichas_productos` recuperaba `k=6`, dejando siempre afuera uno de los 7 sacos del catálogo (que caía al puntaje por defecto `0.30`).
-3. En `resultados_evaluacion.json`, las salidas generadas por `qwen2.5:1.5b` hablaban en tercera persona (*"El usuario tiene..."*) y filtraban menciones a *"del JSON"* (Caso 7), y `nodo_generar_respuesta` no exigía de forma explícita la presencia del precio del producto principal ni del complemento.
-4. `_diagnosticar_restriccion` no contemplaba los casos en que ya se agotaron todas las alternativas viables (`excluidos`) o se descartaron todos los colores disponibles (`colores_evitar`), cayendo en un mensaje incorrecto de falta de stock.
-5. En `nodo_extraer`, los patrones solo capturaban una prenda propia con color de una palabra, no cubrían variantes como *"en L"*, *"uso M"*, *"no más de 180"* o decimales como `200.0`, y no aprovechaban el resto de los campos validados de `PedidoExtraido`.
-6. En `app.py`, el formateo de `precio_promedio_minimo` en la tabla de *fairness* no estaba protegido ante un eventual valor `None`.
+Al revisar a fondo el código y probar conversaciones más largas en Streamlit aparecieron varios puntos para arreglar:
+1. Al reutilizar el JSON de `consultar_inventario` en `nodo_evaluar_decision`, se chequeaba `tipo` y `talle` pero no se recalculaban `viable` ni `estado` contra el `presupuesto` real de `preferencias`.
+2. `buscar_fichas_productos` usaba `k=6`, dejando afuera uno de los 7 sacos del catálogo (que quedaba con puntaje `0.30` por defecto).
+3. En algunas respuestas de `qwen2.5:1.5b` se filtraba tercera persona (*"El usuario tiene..."*) o la frase *"del JSON"*, y no se exigía explícitamente que apareciera el precio del producto principal y del complemento.
+4. `_diagnosticar_restriccion` no cubría tres situaciones puntuales: cuando ya se mostraron todas las alternativas viables (`sin_mas_alternativas`), cuando los colores evitados dejan sin opciones (`color_descartado`), y cuando el usuario pide otra alternativa teniendo fijado un color que solo tiene un producto en el catálogo (`sin_mas_en_color`, como `S-004` en verde oscuro). Además, cuando no había una opción más barata, el mensaje de presupuesto repetía el mismo monto (`$220 o $220`).
+5. El normalizador solo tomaba una prenda propia con color de una palabra, no cubría formas como *"en L"*, *"uso M"*, *"tengo 200"*, *"bajé a 150"* o respuestas cortas en el turno 2 después de pedir datos.
+6. En `app.py`, el formateo de `precio_promedio_minimo` en la tabla de *fairness* fallaría si algún grupo daba `None`, y faltaban avisos claros si todavía no se había corrido `init_db.py` o si Ollama no respondía.
 
 **Qué hicimos y por qué:**
 - Recalculamos `viable` y `estado` contra `presupuesto` de `prefs` al reutilizar `ToolMessage` de `consultar_inventario` y ordenamos el complemento por puntaje ML.
-- Elevamos `k=10` en `buscar_fichas_productos` para cubrir todas las prendas de cada categoría.
-- Endurecimos `_validar_salida_rigurosa` (bloqueando `"json"` y `"el usuario"`), reescribimos los prompts en segunda persona sin mencionar `"JSON"`, y sumamos chequeos obligatorios de precio principal y complemento en `nodo_generar_respuesta`.
-- Agregamos los diagnósticos `sin_mas_alternativas` y `color_descartado` en `_diagnosticar_restriccion` y `_texto_respaldo_bloqueo`.
-- Ampliamos `_normalizar_texto_basico` y `nodo_extraer` (múltiples prendas propias con colores compuestos, variantes de talle/presupuesto, limpieza de `excluidos` al cambiar la búsqueda y uso verificado de `PedidoExtraido`).
-- Ampliamos `tests/test_sistema.py` de 8 a **14 tests unitarios** cubriendo todos estos escenarios (`14 passed` con `pytest`).
+- Subimos `k=10` en `buscar_fichas_productos` para cubrir todas las prendas de cada categoría.
+- Pasamos los hechos al LLM en texto plano en español (en vez de JSON crudo), bloqueamos `"json"` y `"el usuario"` en `_validar_salida_rigurosa`, exigimos precio principal y de complemento, y registramos `origen_respuesta` (`llm` / `respaldo_determinista` / `regla_flujo`) y `llm_disponible` en el estado.
+- Agregamos los diagnósticos `sin_mas_alternativas`, `color_descartado` y `sin_mas_en_color`, arreglamos el monto duplicado en bloqueos de presupuesto y sumamos `_extracto_explicacion_guia` para mostrar el cuerpo explicativo de cada guía y no solo su título.
+- Ampliamos `_normalizar_texto_basico` (múltiples prendas propias con colores compuestos, conjugaciones `bajé`/`subir`, modo `esperando_datos` en turno 2) y agregamos validaciones amigables en `app.py` y rutas con `Path(__file__).resolve().parent` en `evaluacion.py` y `analisis_extension.py`.
 
-## 15. Explicación real de guías, respuestas cortas en turno 2, trazabilidad y robustez en Streamlit
-
-**Qué pasaba:**
-- `_texto_respaldo_recomendacion` recortaba `guias[0]["texto"].split(".")[0]`, que al comenzar el documento con `"{titulo}. {texto}"` devolvía solo el título de la guía en lugar de explicar por qué la combinación responde al evento.
-- Al responder de forma breve en un segundo turno tras `"Dato faltante"` (por ejemplo *"Casamiento de noche, saco, M, 200"* o *"tengo 200"*), el normalizador perdía talle y presupuesto.
-- No quedaba registrado en el estado si la redacción final había salido del LLM o del respaldo determinista, ni si Ollama estaba caído en Streamlit; y `evaluacion.py`/`analisis_extension.py` guardaban sus JSON relativos al directorio actual en lugar del directorio del repositorio.
-
-**Qué hicimos y por qué:**
-- Agregamos `_extracto_explicacion_guia` para quitar el título inicial y extraer la regla explicativa completa de la guía, y pasamos los hechos al LLM en lenguaje natural (sin JSON crudo), flexibilizando las verificaciones de formato sin resignar seguridad contra alucinaciones.
-- Sumamos el modo `esperando_datos` en `_normalizar_texto_basico` para interpretar respuestas cortas en el turno 2 y agregamos `origen_respuesta` (`llm` / `respaldo_determinista` / `regla_flujo`) y `llm_disponible` al estado del grafo, al JSON de evaluación y al panel de Streamlit.
-- Agregamos validaciones amigables en `app.py` (aviso si falta correr `init_db.py` o si Ollama no responde) y rutas basadas en `BASE_DIR = Path(__file__).resolve().parent` en `evaluacion.py` y `analisis_extension.py`.
-
-## 16. Sincronización final de `.env.example`, resultados JSON y `README.md`
+## 15. Conversaciones largas (Casos 9 a 14), 16 tests y armado de `INFORME.md`
 
 **Qué pasaba:**
-`.env.example` todavía no incluía `OLLAMA_JUDGE_MODEL`, `README.md` conservaba dos enlaces rotos con URLs de búsqueda de Google y su tabla del benchmark correspondía a una corrida previa con `qwen2.5:3b` único en lugar del esquema `qwen2.5:1.5b` + juez `qwen2.5:3b`.
+Queríamos probar conversaciones de 4 y 5 turnos seguidos donde el usuario cambia preferencias, suma complementos, agota opciones o se va de tema y vuelve, y separar el informe técnico completo del `README.md` del repositorio.
 
 **Qué hicimos y por qué:**
-- Actualizamos `.env.example` con `OLLAMA_MODEL=qwen2.5:1.5b` y `OLLAMA_JUDGE_MODEL=qwen2.5:3b`.
-- Ampliamos `evaluacion.py` de 8 a **14 casos** incorporando 6 escenarios de conversación larga (4 a 5 turnos cada uno: dato faltante hasta complemento, agotamiento de alternativas con colores negados, negociación progresiva en vestidos, choque de prenda propia + fairness XXL, reordenamiento ML por cambio de estación/evento, e interrupción fuera de dominio con recuperación del hilo), con trazas `traza_turnos` y validaciones automáticas turno por turno (`test_flujos_conversacion_larga_casos_9_a_14` y `test_otra_alternativa_con_color_unico_informa_sin_mas_en_color`, llevando la suite a **16/16 tests** en verde).
-- Agregamos el diagnóstico `sin_mas_en_color` para cuando el usuario pide otra alternativa teniendo fijado un color con un único SKU en catálogo (como `S-004` en verde oscuro), eliminamos el monto duplicado (`$220 o $220`) en `_texto_respaldo_bloqueo` y condicionamos la mención de advertencias en el prompt para evitar cierres como *"No hay notas de inventario"*.
-- Re-ejecutamos `analisis_extension.py` y `evaluacion.py`, obteniendo **14/14 aprobados** tanto en validación estructural como en el juez `qwen2.5:3b` (`acuerdo = 1.0`, con respuestas redactadas directamente por `1.5b` en Caso 4, Caso 8 T1, Caso 9 T4 y Caso 10 T2).
-- Corregimos los enlaces de `README.md`, sumamos los 6 guiones de demo multi-turno y sincronizamos la tabla de los 14 casos y la auditoría manual del juez (Caso 11) con `resultados_evaluacion.json` y `resultados_extension.json`.
+- Sumamos 6 escenarios largos en `evaluacion.py` (llevando el benchmark de 8 a **14 casos**) con registro de `traza_turnos` y chequeos turno por turno, y ampliamos `tests/test_sistema.py` a **16 tests** (`16 passed` con `pytest`).
+- Corrimos `analisis_extension.py` y `evaluacion.py` completos con Ollama (`qwen2.5:1.5b` + juez `qwen2.5:3b`), logrando **14/14 casos aprobados** (100% estructural y 100% de acuerdo con el juez).
+- Armamos `INFORME.md` con todo el desarrollo técnico, el detalle de los tests, los resultados y 5 capturas reales de Streamlit recorriendo el Caso 9 (`docs/capturas/`), y dejamos `README.md` acotado a instalación, uso rápido y comandos de validación.
