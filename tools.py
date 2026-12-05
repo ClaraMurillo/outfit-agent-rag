@@ -135,7 +135,7 @@ def buscar_estilo(query: str) -> str:
 @tool
 def buscar_fichas_productos(query: str, tipo_prenda: str = "") -> str:
     """Busca fichas de productos del catalogo en la base vectorial segun ocasion, color o tela."""
-    fichas = recuperar_fichas_productos(query, tipo_prenda=tipo_prenda, k=6)
+    fichas = recuperar_fichas_productos(query, tipo_prenda=tipo_prenda, k=10)
     if not fichas:
         return "SIN_PRODUCTOS_CANDIDATOS"
     return json.dumps(fichas, ensure_ascii=False)

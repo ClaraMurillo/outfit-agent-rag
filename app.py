@@ -11,8 +11,11 @@ from agent import agente_vestuario
 st.set_page_config(page_title="Asistente de Vestuario", layout="wide")
 
 BASE_DIR = Path(__file__).resolve().parent
+DATA_DIR = BASE_DIR / "data"
+DB_PATH = DATA_DIR / "catalogo.db"
+CHROMA_DIR = DATA_DIR / "chroma_db"
 EXT_PATH = BASE_DIR / "resultados_extension.json"
-METRICS_ML_PATH = BASE_DIR / "data" / "metricas_ml.json"
+METRICS_ML_PATH = DATA_DIR / "metricas_ml.json"
 
 SILUETAS_SVG = {
     "saco": "M30 10 L42 6 L50 34 L58 6 L70 10 L86 20 L93 72 L81 74 L78 42 L77 94 L23 94 L22 42 L19 74 L7 72 L14 20 Z",
@@ -149,13 +152,23 @@ def _slopegraph_svg(candidatos: list[dict]) -> str:
 def _ejecutar_mensaje(texto_usuario: str) -> None:
     st.session_state.messages.append({"role": "user", "content": texto_usuario})
     cfg = {"configurable": {"thread_id": st.session_state.thread_id}}
-    resultado = agente_vestuario.invoke(
-        {"messages": [HumanMessage(content=texto_usuario)]},
-        config=cfg,
-    )
-    respuesta_bot = resultado["messages"][-1].content
-    st.session_state.ultimo_resultado = resultado
-    st.session_state.messages.append({"role": "assistant", "content": respuesta_bot})
+    try:
+        resultado = agente_vestuario.invoke(
+            {"messages": [HumanMessage(content=texto_usuario)]},
+            config=cfg,
+        )
+        respuesta_bot = resultado["messages"][-1].content
+        st.session_state.ultimo_resultado = resultado
+        st.session_state.error_app = None
+        st.session_state.messages.append({"role": "assistant", "content": respuesta_bot})
+    except Exception as exc:
+        st.session_state.error_app = str(exc)
+        st.session_state.messages.append(
+            {
+                "role": "assistant",
+                "content": f"No se pudo procesar la consulta: {exc}",
+            }
+        )
 
 
 if "thread_id" not in st.session_state:
@@ -166,6 +179,8 @@ if "ultimo_resultado" not in st.session_state:
     st.session_state.ultimo_resultado = {}
 if "mensaje_pendiente" not in st.session_state:
     st.session_state.mensaje_pendiente = None
+if "error_app" not in st.session_state:
+    st.session_state.error_app = None
 
 with st.sidebar:
     st.header("Contexto de la sesion")
@@ -211,6 +226,19 @@ if st.session_state.mensaje_pendiente:
 st.title("Asistente Conversacional de Vestuario")
 st.caption("Agente LangGraph + Tools RAG (ChromaDB) + Stock estructurado (SQLite) + Clasificador ML e indicadores de Fairness.")
 
+if not DB_PATH.exists() or not CHROMA_DIR.exists():
+    st.error(
+        "Faltan los datos locales en `data/` (`catalogo.db` y `chroma_db`). "
+        "Ejecuta primero `python init_db.py` antes de iniciar consultas."
+    )
+if st.session_state.error_app:
+    st.error(st.session_state.error_app)
+if st.session_state.ultimo_resultado.get("llm_disponible") is False:
+    st.warning(
+        "Ollama no respondio en el ultimo turno. El asistente completo el flujo con el respaldo determinista "
+        "(verifica que `ollama serve` este activo en `http://localhost:11434`)."
+    )
+
 tab_chat, tab_reco, tab_rank, tab_estado = st.tabs(
     ["Chat", "Recomendacion Verificable", "Ranking, Explicabilidad y Fairness", "Estado { }"]
 )
@@ -233,6 +261,8 @@ with tab_chat:
         bloq_act = ultimo.get("bloqueo") or {}
         if bloq_act.get("restriccion") == "stock":
             sugerencias = ["Acepto otro color en mi talle, pero no quiero gris."]
+        elif bloq_act.get("restriccion") == "sin_mas_en_color":
+            sugerencias = ["Acepto otro color en mi talle."]
         elif bloq_act.get("restriccion") == "presupuesto":
             monto_sug = int(bloq_act.get("precio_minimo_disponible", 200))
             sugerencias = [f"Subo el presupuesto a {monto_sug}."]
@@ -474,7 +504,11 @@ with tab_rank:
                     "Grupo de talle": grp,
                     "Consultas": vals["consultas_evaluadas"],
                     "Con opcion viable": f"{vals['tasa_cobertura_viable'] * 100:.1f}%",
-                    "Precio minimo medio": f"${vals['precio_promedio_minimo']:.2f}",
+                    "Precio minimo medio": (
+                        f"${vals['precio_promedio_minimo']:.2f}"
+                        if vals.get("precio_promedio_minimo") is not None
+                        else "—"
+                    ),
                 }
                 for grp, vals in fair["resultados_por_grupo"].items()
             ]
@@ -490,6 +524,8 @@ with tab_estado:
         {
             "thread_id": st.session_state.thread_id,
             "accion": ultimo.get("accion"),
+            "origen_respuesta": ultimo.get("origen_respuesta"),
+            "llm_disponible": ultimo.get("llm_disponible"),
             "tools_decididas_por_llm": ultimo.get("tools_decididas_llm"),
             "tools_ejecutadas": ultimo.get("tools_usadas"),
             "preferencias": ultimo.get("preferencias"),

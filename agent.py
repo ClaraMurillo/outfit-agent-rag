@@ -69,6 +69,8 @@ class State(TypedDict, total=False):
     advertencia_propia: Optional[str]
     consulta_sql: str
     accion: str
+    origen_respuesta: str
+    llm_disponible: bool
     tools_decididas_llm: list[str]
     tools_usadas: list[str]
 
@@ -147,7 +149,17 @@ def _canon_color(col: str) -> str:
     return col
 
 
-def _normalizar_texto_basico(texto: str) -> dict:
+def _sin_tildes(texto: str) -> str:
+    return (
+        texto.replace("á", "a")
+        .replace("é", "e")
+        .replace("í", "i")
+        .replace("ó", "o")
+        .replace("ú", "u")
+    )
+
+
+def _normalizar_texto_basico(texto: str, esperando_datos: bool = False) -> dict:
     low = texto.lower()
     out: dict = {}
 
@@ -182,14 +194,30 @@ def _normalizar_texto_basico(texto: str) -> dict:
     elif any(m in low for m in ("invierno", "junio", "julio", "agosto", "frio", "frío")):
         out["estacion"] = "invierno"
 
-    m_propia = re.search(
-        r"(?:ya tengo|tengo|cuento con|con mi)\s+(?:un |una |unos |unas )?((?:pantal[oó]n|camisa|saco|zapatos|vestido)\s+[a-záéíóúñ]+(?:\s+de\s+vestir)?)",
-        low,
+    patron_prenda_col = (
+        r"(?:pantal[oó]n|camisa|saco|zapatos|vestido)\s+"
+        r"(?:azul\s+marino|verde\s+oscuro|gris\s+oscuro|[a-záéíóúñ]+)"
+        r"(?:\s+de\s+vestir)?"
     )
-    if m_propia:
-        out["prenda_propia"] = m_propia.group(1).strip()
+    propias_encontradas: list[str] = []
+    for m_propia in re.finditer(
+        rf"(?:ya tengo|tengo|cuento con|con mi)\s+(?:un |una |unos |unas )?({patron_prenda_col})"
+        rf"(?:\s+y\s+(?:un |una |unos |unas )?({patron_prenda_col}))?",
+        low,
+    ):
+        for grp in (m_propia.group(1), m_propia.group(2)):
+            if grp:
+                item_p = grp.strip()
+                if item_p not in propias_encontradas:
+                    propias_encontradas.append(item_p)
 
-    texto_trabajo = low.replace(out.get("prenda_propia", "___"), " ")
+    if propias_encontradas:
+        out["prenda_propia"] = propias_encontradas[0]
+        out["prendas_propias"] = propias_encontradas
+
+    texto_trabajo = low
+    for pr in propias_encontradas:
+        texto_trabajo = texto_trabajo.replace(pr, " ")
 
     patron_negacion = re.compile(
         r"(?:no\s+quiero|no\s+me\s+gusta|no\s+me\s+convence|evitar|sin|descarta|menos)\s+"
@@ -217,19 +245,31 @@ def _normalizar_texto_basico(texto: str) -> dict:
             elif out["prenda_buscada"] != prenda and "complemento" not in out:
                 out["complemento"] = prenda
 
-    m_talle = re.search(r"\btalle\s*(xxl|xl|s|m|l)\b", low) or re.search(r"\bsoy\s*(xxl|xl|s|m|l)\b", low)
+    m_talle = (
+        re.search(r"\b(?:talle|talla)\s*:?\s*(xxl|xl|s|m|l)\b", low)
+        or re.search(r"\b(?:soy|uso|en)\s+(xxl|xl|s|m|l)\b", low)
+    )
+    if not m_talle and esperando_datos:
+        m_talle = re.search(r"(?:^|[,\s;])(xxl|xl|s|m|l)(?:$|[,\s;\.])", low)
     if m_talle:
         out["talle"] = m_talle.group(1).upper()
 
     m_pres = (
         re.search(
-            r"(?:presupuesto(?:\s+m[aá]ximo)?(?:\s+es)?(?:\s+de)?|hasta|bajo(?:\s+el\s+presupuesto)?\s+a|subo(?:\s+el\s+presupuesto)?\s+a)\s*\$?\s*(\d+(?:[\.,]\d+)?)",
+            r"(?:presupuesto(?:\s+m[aá]ximo)?(?:\s+es)?(?:\s+de)?|hasta|no\s+m[aá]s\s+de|como\s+m[aá]ximo|(?:mi\s+)?tope(?:\s+es)?(?:\s+de)?|m[aá]ximo(?:\s+es)?(?:\s+de)?|tengo|cuento\s+con|dispongo\s+de|baj(?:o|e|é|ar)(?:\s+el\s+presupuesto)?\s+a|sub(?:o|i|í|ir)(?:\s+el\s+presupuesto)?\s+a)\s*\$?\s*(\d+(?:[\.,]\d+)?)",
             low,
         )
         or re.search(r"\$\s*(\d+(?:[\.,]\d+)?)", low)
+        or re.search(r"\b(\d+(?:[\.,]\d+)?)\s*pesos\b", low)
     )
+    if not m_pres and esperando_datos:
+        m_pres = re.search(r"(?:^|[,\s;])(\d{2,6}(?:[\.,]\d+)?)(?:$|[,\s;\.])", low)
     if m_pres:
-        val_str = m_pres.group(1).replace(".", "").replace(",", ".")
+        raw_num = m_pres.group(1)
+        if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", raw_num):
+            val_str = raw_num.replace(".", "")
+        else:
+            val_str = raw_num.replace(",", ".")
         try:
             out["presupuesto"] = float(val_str)
         except ValueError:
@@ -246,10 +286,12 @@ def _normalizar_texto_basico(texto: str) -> dict:
 def nodo_extraer(state: State) -> dict:
     mensajes = state.get("messages", [])
     ultimo_msg = mensajes[-1].content if mensajes else ""
-    heuristica = _normalizar_texto_basico(ultimo_msg)
+    esperando_datos = state.get("accion") == "preguntar_datos"
+    heuristica = _normalizar_texto_basico(ultimo_msg, esperando_datos=esperando_datos)
 
     prefs = dict(state.get("preferencias") or {})
     extraido_llm: dict = {}
+    llm_ok = True
 
     falta_evento = ("evento" not in heuristica) and (not prefs.get("evento") or prefs.get("evento") == "indefinido")
     if falta_evento and heuristica.get("intencion") != "fuera_de_dominio":
@@ -267,19 +309,36 @@ def nodo_extraer(state: State) -> dict:
                 extraido_llm = {k: v for k, v in res.items() if v is not None}
         except Exception:
             extraido_llm = {}
+            llm_ok = False
 
     intencion = heuristica.get("intencion") or extraido_llm.get("intencion") or "buscar"
 
+    low_msg = ultimo_msg.lower()
+    prenda_prev = prefs.get("prenda_buscada")
+    talle_prev = prefs.get("talle")
+    color_prev = prefs.get("color_preferido")
+
     for campo in ("evento", "estacion", "prenda_buscada", "complemento", "talle", "presupuesto"):
         nuevo_val = heuristica.get(campo)
-        if nuevo_val is None and campo == "evento":
-            cand_ev = extraido_llm.get("evento")
-            if cand_ev and cand_ev not in ("indefinido",):
-                nuevo_val = cand_ev
+        if nuevo_val is None and extraido_llm:
+            cand = extraido_llm.get(campo)
+            if campo == "evento" and cand and cand not in ("indefinido",):
+                nuevo_val = cand
+            elif campo == "estacion" and cand in ("verano", "invierno") and cand in low_msg:
+                nuevo_val = cand
+            elif campo == "prenda_buscada" and cand and cand in low_msg:
+                nuevo_val = cand
+            elif campo == "talle" and cand and re.search(rf"\b{re.escape(str(cand).lower())}\b", low_msg):
+                nuevo_val = cand
+            elif campo == "presupuesto" and cand is not None and str(int(round(float(cand)))) in low_msg:
+                nuevo_val = float(cand)
         if campo == "evento" and prefs.get("evento") and prefs["evento"] != "indefinido" and nuevo_val == "indefinido":
             continue
         if nuevo_val is not None:
             prefs[campo] = nuevo_val
+
+    if "prenda_buscada" in heuristica and heuristica["prenda_buscada"] != prenda_prev and "complemento" not in heuristica:
+        prefs.pop("complemento", None)
 
     colores_evitar = list(state.get("colores_evitar") or [])
     for c_ev in heuristica.get("colores_evitar") or []:
@@ -297,11 +356,20 @@ def nodo_extraer(state: State) -> dict:
         colores_evitar = [c for c in colores_evitar if c != c_nuevo]
 
     propias = list(state.get("prendas_propias") or [])
-    nueva_propia = heuristica.get("prenda_propia")
-    if nueva_propia and nueva_propia not in propias:
-        propias.append(nueva_propia)
+    for nueva_propia in heuristica.get("prendas_propias") or ([heuristica["prenda_propia"]] if heuristica.get("prenda_propia") else []):
+        if nueva_propia and nueva_propia not in propias:
+            propias.append(nueva_propia)
 
     excluidos = list(state.get("excluidos") or [])
+    cambio_busqueda = (
+        (prefs.get("prenda_buscada") != prenda_prev and prenda_prev is not None)
+        or (prefs.get("talle") != talle_prev and talle_prev is not None)
+        or (prefs.get("color_preferido") != color_prev and prefs.get("color_preferido") is not None)
+        or bool(heuristica.get("liberar_color"))
+    )
+    if cambio_busqueda:
+        excluidos = []
+
     reco_prev = state.get("recomendacion")
     if intencion == "alternativa" and reco_prev and reco_prev.get("principal"):
         id_prev = reco_prev["principal"]["id_producto"]
@@ -316,6 +384,7 @@ def nodo_extraer(state: State) -> dict:
         "ultima_intencion": intencion,
         "indice_inicio_turno": len(mensajes),
         "pasos_agente": 0,
+        "llm_disponible": llm_ok,
         "tools_decididas_llm": [],
         "tools_usadas": [],
     }
@@ -377,10 +446,13 @@ def nodo_agente_tools(state: State) -> dict:
     )
 
     entrada_llm = [instrucciones, HumanMessage(content=json.dumps(resumen_estado, ensure_ascii=False))] + list(msgs_turno)
+    llm_ok = state.get("llm_disponible", True)
     try:
         respuesta = llm_con_tools.invoke(entrada_llm)
+        llm_ok = True
     except Exception:
         respuesta = AIMessage(content="")
+        llm_ok = False
 
     decididas = list(state.get("tools_decididas_llm") or [])
     for tc in getattr(respuesta, "tool_calls", []) or []:
@@ -391,6 +463,7 @@ def nodo_agente_tools(state: State) -> dict:
     return {
         "messages": [respuesta],
         "pasos_agente": int(state.get("pasos_agente", 0)) + 1,
+        "llm_disponible": llm_ok,
         "tools_decididas_llm": decididas,
     }
 
@@ -525,8 +598,21 @@ def nodo_evaluar_decision(state: State) -> dict:
         try:
             cand_sql = json.loads(salidas_tools["consultar_inventario"])
             if cand_sql and all(f.get("tipo") == tipo and f.get("talle") == talle for f in cand_sql):
-                filas_talle = cand_sql
-        except json.JSONDecodeError:
+                recalculadas = []
+                for f in cand_sql:
+                    fila_norm = dict(f)
+                    en_stock = int(fila_norm["stock"]) > 0
+                    en_presupuesto = (presupuesto <= 0) or (float(fila_norm["precio"]) <= presupuesto)
+                    fila_norm["viable"] = bool(en_stock and en_presupuesto)
+                    if not en_stock:
+                        fila_norm["estado"] = "agotado"
+                    elif not en_presupuesto:
+                        fila_norm["estado"] = "excede_presupuesto"
+                    else:
+                        fila_norm["estado"] = "viable"
+                    recalculadas.append(fila_norm)
+                filas_talle = recalculadas
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError):
             filas_talle = []
     if not filas_talle:
         if "consultar_inventario" not in tools_usadas:
@@ -584,6 +670,10 @@ def nodo_evaluar_decision(state: State) -> dict:
             filas_comp = consultar_sqlite(tipo_prenda=comp_tipo, talle=talle, presupuesto_maximo=restante)
             viables_comp = [c for c in filas_comp if c["viable"]]
             if viables_comp:
+                viables_comp.sort(
+                    key=lambda c: puntuar_candidato(c, pedido_ml, 0.50)["compat_score"],
+                    reverse=True,
+                )
                 complemento_elegido = viables_comp[0]
                 restante -= float(complemento_elegido["precio"])
 
@@ -618,7 +708,15 @@ def nodo_evaluar_decision(state: State) -> dict:
             },
         }
 
-    bloqueo = _diagnosticar_restriccion(tipo, talle, presupuesto, color_pref, evaluados)
+    bloqueo = _diagnosticar_restriccion(
+        tipo,
+        talle,
+        presupuesto,
+        color_pref,
+        evaluados,
+        colores_evitar=colores_evitar,
+        excluidos=excluidos,
+    )
     return {
         "guias": guias,
         "max_score_guia": max_sim,
@@ -633,9 +731,17 @@ def nodo_evaluar_decision(state: State) -> dict:
 
 
 def _diagnosticar_restriccion(
-    tipo: str, talle: str, presupuesto: float, color_pref: str, evaluados_talle: list[dict]
+    tipo: str,
+    talle: str,
+    presupuesto: float,
+    color_pref: str,
+    evaluados_talle: list[dict],
+    colores_evitar: Optional[list[str]] = None,
+    excluidos: Optional[set[str]] = None,
 ) -> dict:
     todas_filas = consultar_sqlite(tipo_prenda=tipo, presupuesto_maximo=0.0)
+    colores_evitar_set = [c.lower() for c in (colores_evitar or [])]
+    excluidos_set = set(excluidos or set())
 
     if color_pref:
         mismo_color_talle = [e for e in evaluados_talle if color_pref in e["color"].lower()]
@@ -691,6 +797,103 @@ def _diagnosticar_restriccion(
                 "opcion_mas_economica_otro_color": extra_otro,
             }
 
+        viables_mismo_color = [x for x in mismo_color_talle if x.get("viable")]
+        if viables_mismo_color and all(x["id_producto"] in excluidos_set for x in viables_mismo_color):
+            otros_sin_excluir = [
+                e
+                for e in otros_colores_viables
+                if color_pref not in e["color"].lower()
+                and e["id_producto"] not in excluidos_set
+                and not any(ev in e["color"].lower() for ev in colores_evitar_set)
+            ]
+            item_prev = viables_mismo_color[0]
+            return {
+                "restriccion": "sin_mas_en_color",
+                "producto_afectado": item_prev["id_producto"],
+                "nombre_afectado": item_prev["nombre"],
+                "color_afectado": item_prev["color"],
+                "talle_pedido": talle,
+                "precio_afectado": item_prev["precio"],
+                "presupuesto_usuario": presupuesto,
+                "alternativas_mismo_talle": [
+                    {
+                        "id_producto": a["id_producto"],
+                        "nombre": a["nombre"],
+                        "color": a["color"],
+                        "precio": a["precio"],
+                        "stock": a["stock"],
+                    }
+                    for a in otros_sin_excluir[:3]
+                ],
+            }
+
+        if not mismo_color_talle and otros_colores_viables:
+            otros_sin_excluir = [
+                e
+                for e in otros_colores_viables
+                if e["id_producto"] not in excluidos_set
+                and not any(ev in e["color"].lower() for ev in colores_evitar_set)
+            ]
+            if otros_sin_excluir:
+                return {
+                    "restriccion": "sin_mas_en_color",
+                    "color_afectado": color_pref,
+                    "talle_pedido": talle,
+                    "presupuesto_usuario": presupuesto,
+                    "alternativas_mismo_talle": [
+                        {
+                            "id_producto": a["id_producto"],
+                            "nombre": a["nombre"],
+                            "color": a["color"],
+                            "precio": a["precio"],
+                            "stock": a["stock"],
+                        }
+                        for a in otros_sin_excluir[:3]
+                    ],
+                }
+
+    viables_en_talle = [e for e in evaluados_talle if e.get("viable")]
+    if viables_en_talle:
+        descartados_color = [
+            e for e in viables_en_talle if any(ev in e["color"].lower() for ev in colores_evitar_set)
+        ]
+        ids_desc_color = {e["id_producto"] for e in descartados_color}
+        viables_por_color = [e for e in viables_en_talle if e["id_producto"] not in ids_desc_color]
+        ya_mostrados = [e for e in viables_por_color if e["id_producto"] in excluidos_set]
+        if ya_mostrados and len(ya_mostrados) == len(viables_por_color):
+            return {
+                "restriccion": "sin_mas_alternativas",
+                "talle_pedido": talle,
+                "presupuesto_usuario": presupuesto,
+                "opciones_previas": [
+                    {
+                        "id_producto": x["id_producto"],
+                        "nombre": x["nombre"],
+                        "color": x["color"],
+                        "precio": x["precio"],
+                        "stock": x["stock"],
+                    }
+                    for x in ya_mostrados[:3]
+                ],
+            }
+        if descartados_color:
+            return {
+                "restriccion": "color_descartado",
+                "talle_pedido": talle,
+                "presupuesto_usuario": presupuesto,
+                "colores_descartados": colores_evitar_set,
+                "opciones_disponibles_en_colores_descartados": [
+                    {
+                        "id_producto": x["id_producto"],
+                        "nombre": x["nombre"],
+                        "color": x["color"],
+                        "precio": x["precio"],
+                        "stock": x["stock"],
+                    }
+                    for x in descartados_color[:3]
+                ],
+            }
+
     excedidos_en_talle = sorted(
         [e for e in evaluados_talle if int(e["stock"]) > 0 and float(e["precio"]) > presupuesto],
         key=lambda x: float(x["precio"]),
@@ -729,6 +932,7 @@ def nodo_fuera_de_dominio(state: State) -> dict:
     )
     return {
         "accion": "fuera_de_dominio",
+        "origen_respuesta": "regla_flujo",
         "recomendacion": None,
         "bloqueo": None,
         "messages": [AIMessage(content=texto)],
@@ -750,7 +954,7 @@ def _validar_salida_rigurosa(
     low = texto.lower()
     if any(mon in low for mon in ("euro", "eur", "usd", "dolar", "dólar")):
         return False
-    if any(k in low for k in ("advertencia_prenda", "candidato_descartado", "id_producto")):
+    if any(k in low for k in ("advertencia_prenda", "candidato_descartado", "id_producto", "json", "el usuario")):
         return False
 
     ids_en_texto = set(re.findall(r"\b[SCVPZA]-\d{3}\b", texto))
@@ -783,6 +987,19 @@ def _validar_salida_rigurosa(
     return True
 
 
+def _extracto_explicacion_guia(guia: dict) -> str:
+    texto = str(guia.get("texto") or "").strip()
+    titulo = str(guia.get("titulo") or "").strip()
+    if titulo and _sin_tildes(texto.lower()).startswith(_sin_tildes(titulo.lower())):
+        texto = texto[len(titulo) :].lstrip(". :-")
+    oraciones = [s.strip() for s in texto.split(".") if s.strip()]
+    if not oraciones:
+        return ""
+    if len(oraciones) > 1 and len(oraciones[0]) < 95:
+        return f"{oraciones[0]}. {oraciones[1]}."
+    return f"{oraciones[0]}."
+
+
 def _texto_respaldo_recomendacion(
     reco: dict, guias: list[dict], prefs: dict, advertencia: Optional[str]
 ) -> str:
@@ -790,7 +1007,7 @@ def _texto_respaldo_recomendacion(
     comp = reco.get("complemento")
     propias = reco.get("prendas_propias") or []
     citas = " ".join(f"[{g['guia_id']}]" for g in guias[:2])
-    extracto_guia = guias[0]["texto"].split(".")[0] + "." if guias else ""
+    extracto_guia = _extracto_explicacion_guia(guias[0]) if guias else ""
 
     lineas = []
     if propias:
@@ -853,12 +1070,77 @@ def _texto_respaldo_bloqueo(bloqueo: dict) -> str:
                 f"es {extra['id_producto']} ({extra['nombre']}, color {extra['color']}) a ${extra['precio']:.0f} ({extra['stock']} u.)."
             )
         sugerencia_monto = extra["precio"] if (extra and extra["precio"] < bloqueo["precio_minimo_disponible"]) else bloqueo["precio_minimo_disponible"]
+        if sugerencia_monto < bloqueo["precio_minimo_disponible"]:
+            sug_txt = f"por ejemplo a ${sugerencia_monto:.0f} o ${bloqueo['precio_minimo_disponible']:.0f}"
+        else:
+            sug_txt = f"por ejemplo a ${bloqueo['precio_minimo_disponible']:.0f}"
         return (
             f"Ninguna opcion disponible en talle {bloqueo['talle_pedido']} entra en el presupuesto maximo "
             f"de ${bloqueo['presupuesto_usuario']:.0f}. La restriccion que bloquea la busqueda es el presupuesto: "
             f"{bloqueo['producto_afectado']} ({bloqueo['nombre_afectado']}) tiene stock ({bloqueo['stock_disponible']} u.) "
             f"pero cuesta ${bloqueo['precio_minimo_disponible']:.0f}.{extra_txt} "
-            f"¿Aceptarias subir el presupuesto (por ejemplo a ${sugerencia_monto:.0f} o ${bloqueo['precio_minimo_disponible']:.0f})?"
+            f"¿Aceptarias subir el presupuesto ({sug_txt})?"
+        )
+
+    if tipo_r == "sin_mas_en_color":
+        alts = bloqueo.get("alternativas_mismo_talle") or []
+        alt_txt = ""
+        if alts:
+            partes = [
+                f"{a['id_producto']} ({a['nombre']}, color {a['color']}, ${a['precio']:.0f}, stock {a['stock']} u.)"
+                for a in alts
+            ]
+            alt_txt = (
+                f" En otros colores dentro de tu talle {bloqueo['talle_pedido']} y presupuesto de "
+                f"${bloqueo['presupuesto_usuario']:.0f} tenes disponible: {'; '.join(partes)}."
+            )
+        if bloqueo.get("producto_afectado"):
+            encabezado = (
+                f"Ya te mostre la unica opcion disponible en color {bloqueo['color_afectado']} en talle "
+                f"{bloqueo['talle_pedido']} ({bloqueo['producto_afectado']} - {bloqueo['nombre_afectado']}, "
+                f"${bloqueo['precio_afectado']:.0f})."
+            )
+        else:
+            encabezado = (
+                f"No hay opciones disponibles en color {bloqueo.get('color_afectado')} en talle "
+                f"{bloqueo['talle_pedido']} dentro de ${bloqueo['presupuesto_usuario']:.0f}."
+            )
+        return f"{encabezado}{alt_txt} ¿Aceptas ver una alternativa en otro color?"
+
+    if tipo_r == "sin_mas_alternativas":
+        previas = bloqueo.get("opciones_previas") or []
+        prev_txt = (
+            " Ya evaluamos todas las opciones viables en este talle y presupuesto: "
+            + "; ".join(
+                f"{o['id_producto']} ({o['nombre']}, color {o['color']}, ${o['precio']:.0f})"
+                for o in previas
+            )
+            + "."
+            if previas
+            else ""
+        )
+        return (
+            f"No quedan mas alternativas nuevas en talle {bloqueo.get('talle_pedido')} dentro de "
+            f"${bloqueo.get('presupuesto_usuario', 0):.0f}.{prev_txt} "
+            "¿Queres volver a elegir alguna de las opciones anteriores o ajustar tu presupuesto/color?"
+        )
+
+    if tipo_r == "color_descartado":
+        ops_c = bloqueo.get("opciones_disponibles_en_colores_descartados") or []
+        ops_txt = (
+            " Las unicas opciones con stock en tu presupuesto corresponden a los colores que pediste evitar: "
+            + "; ".join(
+                f"{o['id_producto']} ({o['nombre']}, color {o['color']}, ${o['precio']:.0f})"
+                for o in ops_c
+            )
+            + "."
+            if ops_c
+            else ""
+        )
+        return (
+            f"Con la restriccion de colores descartados no quedan prendas viables en talle "
+            f"{bloqueo.get('talle_pedido')} dentro de ${bloqueo.get('presupuesto_usuario', 0):.0f}.{ops_txt} "
+            "¿Aceptarias reconsiderar alguno de esos colores o ampliar el presupuesto?"
         )
 
     opciones = bloqueo.get("opciones_otros_talles") or []
@@ -893,7 +1175,7 @@ def nodo_generar_respuesta(state: State) -> dict:
             "Nuestro catalogo cubre vestuario para eventos sociales y laborales como casamientos, cocteles, "
             "graduaciones, cenas formales y cumpleanos."
         )
-        return {"messages": [AIMessage(content=texto)]}
+        return {"messages": [AIMessage(content=texto)], "origen_respuesta": "regla_flujo"}
 
     if accion == "preguntar_datos":
         faltantes = []
@@ -911,7 +1193,7 @@ def nodo_generar_respuesta(state: State) -> dict:
             f"Antes de recomendarte productos y verificar disponibilidad real en el inventario, "
             f"necesito que me indiques {lista_txt}. Tambien podes contarme si ya tenes alguna prenda propia para combinar."
         )
-        return {"messages": [AIMessage(content=texto)]}
+        return {"messages": [AIMessage(content=texto)], "origen_respuesta": "regla_flujo"}
 
     guias_ids = {g["guia_id"] for g in guias}
 
@@ -942,54 +1224,85 @@ def nodo_generar_respuesta(state: State) -> dict:
             ids_validos.add(reco["descartado_top"]["id_producto"])
             numeros_validos.add(int(round(reco["descartado_top"]["precio"])))
 
-        hechos = {
-            "evento": prefs.get("evento"),
-            "prendas_propias_usuario": reco.get("prendas_propias") or [],
-            "producto_catalogo": {
-                "id_producto": p["id_producto"],
-                "nombre": p["nombre"],
-                "color": p["color"],
-                "material": p["material"],
-                "talle": p["talle"],
-                "stock": p["stock"],
-                "precio": int(p["precio"]),
-            },
-            "complemento_catalogo": comp,
-            "total_pesos": int(reco["total"]),
-            "presupuesto_pesos": int(reco["presupuesto"]),
-            "margen_restante_pesos": int(reco["restante"]),
-            "guias_respaldo": [{"codigo": g["guia_id"], "regla": g["texto"]} for g in guias[:2]],
-        }
+        propias_lista = reco.get("prendas_propias") or []
+        resumen_hechos = [
+            f"Evento: {str(prefs.get('evento') or '').replace('_', ' ')}",
+            f"Prendas propias del cliente: {', '.join(propias_lista) if propias_lista else 'ninguna declarada'}",
+            (
+                f"Producto del catalogo recomendado: {p['id_producto']} - {p['nombre']} "
+                f"(color {p['color']}, material {p['material']}, talle {p['talle']}, "
+                f"stock {p['stock']} unidades, precio ${int(round(p['precio']))})"
+            ),
+        ]
+        if comp:
+            resumen_hechos.append(
+                f"Complemento del catalogo: {comp['id_producto']} - {comp['nombre']} "
+                f"(talle {comp['talle']}, stock {comp['stock']} unidades, precio ${int(round(comp['precio']))})"
+            )
+        resumen_hechos.append(
+            f"Total a comprar: ${int(round(reco['total']))} sobre presupuesto de ${int(round(reco['presupuesto']))} "
+            f"(sobran ${int(round(reco['restante']))})"
+        )
+        for g in guias[:2]:
+            resumen_hechos.append(f"Guia [{g['guia_id']}]: {_extracto_explicacion_guia(g)}")
         if reco.get("descartado_top"):
-            hechos["candidato_descartado_por_stock"] = reco["descartado_top"]
+            d = reco["descartado_top"]
+            resumen_hechos.append(
+                f"Nota de inventario: {d['id_producto']} ({d['nombre']}) quedo descartado por estar {d['estado']} en talle {p['talle']}."
+            )
         if advertencia:
-            hechos["advertencia_prenda_propia"] = advertencia
+            resumen_hechos.append(f"Advertencia sobre prenda propia: {advertencia}")
 
+        linea_extra_prompt = (
+            "\n- Menciona brevemente la nota de inventario o advertencia incluida en los datos."
+            if (reco.get("descartado_top") or advertencia)
+            else ""
+        )
         sys_msg = SystemMessage(
             content=(
-                "Sos un asesor de vestuario rioplatense. Redacta la recomendacion en espanol usando SOLO los datos del JSON y signos $ (nunca euros).\n"
-                "Inclui obligatoriamente:\n"
-                "- Qué prenda es propia del usuario (si tiene) y qué producto es del catalogo.\n"
-                f"- El codigo exacto {p['id_producto']}, talle {p['talle']}, stock ({p['stock']} unidades) y precio (${int(p['precio'])}).\n"
-                f"- Por qué ese color y tela sirven para el evento citando [{guias[0]['guia_id'] if guias else 'GUIA-01'}].\n"
-                "- Si en el JSON figura alguna advertencia o candidato descartado por stock, mencionalo sin nombrar claves internas ni inventar otros codigos o precios."
+                "Sos un asesor de vestuario cercano en espanol. Hablale directamente al cliente en segunda persona (tu/vos), "
+                "sin escribir nunca 'el usuario' ni 'JSON'. Usa UNICAMENTE los datos verificados y precios con signo $ (nunca euros).\n"
+                "Redacta en 3 a 5 lineas claras incluyendo:\n"
+                "- Distincion entre tus prendas propias (si declaraste) y el producto del catalogo.\n"
+                f"- Codigo {p['id_producto']}, talle {p['talle']}, stock ({p['stock']} unidades) y precio (${int(round(p['precio']))}).\n"
+                f"- Por que combina con el evento y tus preferencias citando [{guias[0]['guia_id'] if guias else 'GUIA-01'}]."
+                f"{linea_extra_prompt}"
             )
         )
+        llm_ok = state.get("llm_disponible", True)
         try:
-            r = llm.invoke([sys_msg, HumanMessage(content=json.dumps(hechos, ensure_ascii=False))])
+            r = llm.invoke([sys_msg, HumanMessage(content="\n".join(resumen_hechos))])
             texto = _normalizar_citas_guia(r.content.strip())
+            llm_ok = True
         except Exception:
             texto = ""
+            llm_ok = False
 
+        texto_norm = _sin_tildes(texto.lower())
         propias_req = reco.get("prendas_propias") or []
         propias_ok = (not propias_req) or any(
-            pal in texto.lower()
+            _sin_tildes(pal) in texto_norm
             for pal in ("propia", "tuya", "tuyo", "ya ten", *(pr.split()[0] for pr in propias_req))
         )
         cita_ok = bool(re.findall(r"\bGUIA-\d{2}\b", texto)) if guias else True
-        adv_ok = (not advertencia) or ("beige" in texto.lower() or "claro" in texto.lower())
-        talle_ok = bool(re.search(rf"\btalle\s+{re.escape(p['talle'])}\b", texto, re.IGNORECASE))
+        adv_ok = (not advertencia) or ("beige" in texto_norm or "claro" in texto_norm)
+        talle_ok = bool(
+            re.search(rf"\b(?:talle|talla|en)\s*:?\s*['\"]?{re.escape(p['talle'])}\b", texto, re.IGNORECASE)
+        )
+        precio_int = int(round(p["precio"]))
+        precio_ok = bool(re.search(rf"(?:\$\s*{precio_int}\b|\b{precio_int}\s*pesos\b)", texto, re.IGNORECASE))
+        comp_ok = (not comp) or (
+            comp["id_producto"] in texto
+            and bool(
+                re.search(
+                    rf"(?:\$\s*{int(round(comp['precio']))}\b|\b{int(round(comp['precio']))}\s*pesos\b)",
+                    texto,
+                    re.IGNORECASE,
+                )
+            )
+        )
 
+        origen = "llm"
         if (
             not texto
             or not _validar_salida_rigurosa(texto, ids_validos, p["id_producto"], guias_ids, numeros_validos, colores_validos)
@@ -997,10 +1310,17 @@ def nodo_generar_respuesta(state: State) -> dict:
             or not cita_ok
             or not adv_ok
             or not talle_ok
+            or not precio_ok
+            or not comp_ok
         ):
             texto = _texto_respaldo_recomendacion(reco, guias, prefs, advertencia)
+            origen = "respaldo_determinista"
 
-        return {"messages": [AIMessage(content=texto)]}
+        return {
+            "messages": [AIMessage(content=texto)],
+            "origen_respuesta": origen,
+            "llm_disponible": llm_ok,
+        }
 
     bloqueo = state.get("bloqueo") or {}
     ids_bloq = {bloqueo["producto_afectado"]} if bloqueo.get("producto_afectado") else set()
@@ -1014,8 +1334,15 @@ def nodo_generar_respuesta(state: State) -> dict:
         colores_bloq.update(_canon_color(c) for c in bloqueo["color_afectado"].lower().split())
     if prefs.get("color_preferido"):
         colores_bloq.update(_canon_color(c) for c in prefs["color_preferido"].lower().split())
+    for c_ev in bloqueo.get("colores_descartados") or []:
+        colores_bloq.update(_canon_color(c) for c in str(c_ev).lower().split())
 
-    listas_extra = (bloqueo.get("alternativas_mismo_talle") or []) + (bloqueo.get("opciones_otros_talles") or [])
+    listas_extra = (
+        (bloqueo.get("alternativas_mismo_talle") or [])
+        + (bloqueo.get("opciones_otros_talles") or [])
+        + (bloqueo.get("opciones_previas") or [])
+        + (bloqueo.get("opciones_disponibles_en_colores_descartados") or [])
+    )
     if bloqueo.get("opcion_mas_economica_otro_color"):
         listas_extra.append(bloqueo["opcion_mas_economica_otro_color"])
     for item_alt in listas_extra:
@@ -1027,21 +1354,79 @@ def nodo_generar_respuesta(state: State) -> dict:
             if isinstance(val, (int, float)):
                 numeros_bloq.add(int(round(val)))
 
+    resumen_bloq = [f"Motivo del bloqueo: {bloqueo.get('restriccion')}"]
+    if bloqueo.get("producto_afectado"):
+        resumen_bloq.append(
+            f"Producto afectado: {bloqueo['producto_afectado']} ({bloqueo.get('nombre_afectado', '')}), talle {bloqueo.get('talle_pedido')}"
+        )
+    if bloqueo.get("precio_minimo_disponible") is not None:
+        resumen_bloq.append(
+            f"Precio minimo con stock: ${int(round(bloqueo['precio_minimo_disponible']))} (stock {bloqueo.get('stock_disponible')} u.) vs presupuesto de ${int(round(bloqueo.get('presupuesto_usuario', 0)))}"
+        )
+    if bloqueo.get("alternativas_mismo_talle"):
+        alts_s = "; ".join(
+            f"{a['id_producto']} ({a['nombre']}, color {a['color']}, ${int(round(a['precio']))}, stock {a['stock']} u.)"
+            for a in bloqueo["alternativas_mismo_talle"]
+        )
+        resumen_bloq.append(f"Alternativas viables en talle {bloqueo.get('talle_pedido')}: {alts_s}")
+    if bloqueo.get("opcion_mas_economica_otro_color"):
+        ex = bloqueo["opcion_mas_economica_otro_color"]
+        resumen_bloq.append(
+            f"Opcion mas economica en otro color: {ex['id_producto']} ({ex['nombre']}, color {ex['color']}, ${int(round(ex['precio']))}, stock {ex['stock']} u.)"
+        )
+    if bloqueo.get("talles_disponibles_mismo_producto"):
+        resumen_bloq.append(
+            f"Otros talles con stock del mismo producto: {', '.join(bloqueo['talles_disponibles_mismo_producto'])}"
+        )
+    if bloqueo.get("opciones_otros_talles"):
+        ots = "; ".join(
+            f"{o['id_producto']} (talle {o['talle']}, ${int(round(o['precio']))})"
+            for o in bloqueo["opciones_otros_talles"]
+        )
+        resumen_bloq.append(f"Opciones en otros talles: {ots}")
+    if bloqueo.get("opciones_previas"):
+        ops_p = "; ".join(
+            f"{o['id_producto']} ({o['nombre']}, color {o['color']}, ${int(round(o['precio']))})"
+            for o in bloqueo["opciones_previas"]
+        )
+        resumen_bloq.append(f"Opciones ya mostradas: {ops_p}")
+    if bloqueo.get("opciones_disponibles_en_colores_descartados"):
+        ops_d = "; ".join(
+            f"{o['id_producto']} ({o['nombre']}, color {o['color']}, ${int(round(o['precio']))})"
+            for o in bloqueo["opciones_disponibles_en_colores_descartados"]
+        )
+        resumen_bloq.append(f"Opciones con stock en colores descartados: {ops_d}")
+
     sys_bloq = SystemMessage(
         content=(
-            "Sos un asesor de vestuario. Explica brevemente en espanol por que ninguna opcion cumple todas las "
-            "restricciones usando UNICAMENTE los datos del JSON y pesos con signo $ (nunca euros, ni colores o talles que no figuren en el JSON). "
-            "Menciona el codigo del producto afectado, la restriccion (stock o presupuesto), las opciones reales del JSON si existen, "
-            "y termina con una pregunta preguntando qué cambio acepta el usuario."
+            "Sos un asesor de vestuario cercano en espanol. Hablale directamente al cliente en segunda persona (tu/vos), "
+            "sin escribir nunca 'el usuario' ni 'JSON'. Explica brevemente por que ninguna opcion cumple todas las "
+            "restricciones usando UNICAMENTE los datos verificados y precios con signo $ (nunca euros ni colores inventados). "
+            "Menciona el codigo del producto afectado si existe, explica la restriccion (stock agotado, presupuesto, color o alternativas agotadas), "
+            "nombra las opciones reales disponibles si figuran, y termina con una pregunta preguntando que cambio aceptaria."
         )
     )
+    llm_ok = state.get("llm_disponible", True)
     try:
-        r = llm.invoke([sys_bloq, HumanMessage(content=json.dumps(bloqueo, ensure_ascii=False))])
+        r = llm.invoke([sys_bloq, HumanMessage(content="\n".join(resumen_bloq))])
         texto = _normalizar_citas_guia(r.content.strip())
+        llm_ok = True
     except Exception:
         texto = ""
+        llm_ok = False
 
-    palabra_clave_bloq = "agotado" if bloqueo.get("restriccion") == "stock" else "presupuesto"
+    tipo_bloq = bloqueo.get("restriccion")
+    low_txt = _sin_tildes(texto.lower())
+    if tipo_bloq == "stock":
+        motivo_ok = any(k in low_txt for k in ("agotad", "sin stock", "stock 0"))
+    elif tipo_bloq == "sin_mas_alternativas":
+        motivo_ok = any(k in low_txt for k in ("alternativa", "opcion", "mostrad"))
+    elif tipo_bloq == "color_descartado" or tipo_bloq == "sin_mas_en_color":
+        motivo_ok = "color" in low_txt
+    else:
+        motivo_ok = "presupuesto" in low_txt
+
+    origen = "llm"
     if (
         not texto
         or not _validar_salida_rigurosa(
@@ -1052,12 +1437,17 @@ def nodo_generar_respuesta(state: State) -> dict:
             numeros_bloq,
             colores_bloq,
         )
-        or palabra_clave_bloq not in texto.lower()
+        or not motivo_ok
         or "?" not in texto
     ):
         texto = _texto_respaldo_bloqueo(bloqueo)
+        origen = "respaldo_determinista"
 
-    return {"messages": [AIMessage(content=texto)]}
+    return {
+        "messages": [AIMessage(content=texto)],
+        "origen_respuesta": origen,
+        "llm_disponible": llm_ok,
+    }
 
 
 def _construir_grafo():

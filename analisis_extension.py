@@ -9,6 +9,8 @@ from fairlearn.metrics import MetricFrame, selection_rate
 from modelo_ml import FORMALIDAD_EVENTO, METRICS_PATH, puntuar_candidato
 from tools import consultar_sqlite, recuperar_fichas_productos
 
+BASE_DIR = Path(__file__).resolve().parent
+
 ESCENARIOS_RANKING = [
     {"evento": "casamiento_noche", "estacion": "verano", "prenda": "saco", "talle": "M", "presupuesto": 200.0, "propias": ["pantalon negro"]},
     {"evento": "casamiento_noche", "estacion": "verano", "prenda": "saco", "talle": "L", "presupuesto": 200.0, "propias": ["pantalon negro"]},
@@ -271,7 +273,7 @@ def main() -> None:
         "explicabilidad_ml": analizar_explicabilidad(),
         "fairness_talles": analizar_fairness_por_talle(),
     }
-    Path("resultados_extension.json").write_text(
+    (BASE_DIR / "resultados_extension.json").write_text(
         json.dumps(salida, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )

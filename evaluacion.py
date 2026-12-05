@@ -13,6 +13,7 @@ from tools import recuperar_guias
 
 load_dotenv()
 
+BASE_DIR = Path(__file__).resolve().parent
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:latest")
 OLLAMA_JUDGE_MODEL = os.getenv("OLLAMA_JUDGE_MODEL", OLLAMA_MODEL)
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
@@ -140,6 +141,107 @@ CASOS_BENCHMARK = [
         "presupuesto_max": 200.0,
         "talle_esperado": "L",
     },
+    {
+        "id": 9,
+        "tipo": "Conversacion larga (5 turnos): dato faltante, prenda propia, recorte y complemento",
+        "turnos": [
+            "Tengo una fiesta el sabado, ¿que me recomendas?",
+            "Casamiento de noche en verano, saco, M, 200",
+            "Te aclaro que ya tengo un pantalon negro y prefiero algo en verde oscuro.",
+            "Baje el presupuesto a 150, acepto otro color.",
+            "Subo el presupuesto a 210 y quiero llevar el saco y una camisa.",
+        ],
+        "esperado": "Pedir datos en turno 1, completar en turno 2, integrar pantalon negro y verde oscuro en turno 3, ajustar a $150 en turno 4 y en turno 5 recomendar S-001 ($150) mas complemento C-001 ($50) totalizando $200 dentro de $210.",
+        "accion_esperada": "recomendar",
+        "acciones_por_turno": ["preguntar_datos", "recomendar", "recomendar", "recomendar", "recomendar"],
+        "sku_esperado": "S-001",
+        "complemento_esperado": "C-001",
+        "requiere_prenda_propia": True,
+        "presupuesto_max": 210.0,
+        "talle_esperado": "M",
+    },
+    {
+        "id": 10,
+        "tipo": "Conversacion larga (5 turnos): stock agotado y alternativas hasta agotar opciones",
+        "turnos": [
+            "Tengo un casamiento de noche en verano y ya tengo pantalon negro. Busco el saco azul marino en talle L, presupuesto 200.",
+            "Acepto otro color en talle L, pero no quiero gris.",
+            "Mostrame otra alternativa distinta.",
+            "Mostrame otra alternativa distinta.",
+            "Mostrame otra alternativa distinta.",
+        ],
+        "esperado": "Informar stock agotado en turno 1, recomendar 3 sacos distintos sin gris en turnos 2 a 4 y en turno 5 diagnosticar sin_mas_alternativas listando las opciones ya evaluadas y preguntando que cambio acepta.",
+        "accion_esperada": "sin_viables",
+        "acciones_por_turno": ["sin_viables", "recomendar", "recomendar", "recomendar", "sin_viables"],
+        "restriccion_esperada": "sin_mas_alternativas",
+        "turnos_skus_distintos": [1, 2, 3],
+    },
+    {
+        "id": 11,
+        "tipo": "Conversacion larga (4 turnos): negociacion progresiva de presupuesto en vestidos",
+        "turnos": [
+            "Tengo un coctel formal en verano, busco un vestido negro en talle S, mi presupuesto maximo es de 100.",
+            "Puedo subir a 150 y acepto otro color.",
+            "Mejor prefiero algo mas formal en verde oscuro, subo el presupuesto a 230.",
+            "Al final prefiero el negro.",
+        ],
+        "esperado": "Detectar bloqueo de presupuesto en turno 1, recomendar V-003 ($145) en turno 2, V-002 ($220) en turno 3 y volver a V-001 ($200) en talle S dentro de $230 en turno 4.",
+        "accion_esperada": "recomendar",
+        "acciones_por_turno": ["sin_viables", "recomendar", "recomendar", "recomendar"],
+        "sku_por_turno": {1: "V-003", 2: "V-002", 3: "V-001"},
+        "sku_esperado": "V-001",
+        "presupuesto_max": 230.0,
+        "talle_esperado": "S",
+    },
+    {
+        "id": 12,
+        "tipo": "Conversacion larga (4 turnos): choque de prenda propia, cambio de prenda y fairness XXL",
+        "turnos": [
+            "Tengo un casamiento de noche en invierno y ya tengo un pantalon beige. Busco un saco en talle M, presupuesto 230.",
+            "Tenes razon, entonces busco un pantalon negro en talle M, presupuesto 100.",
+            "Ahora busco un saco de cualquier color en talle XXL con presupuesto 200.",
+            "Ok, subo el presupuesto a 220.",
+        ],
+        "esperado": "Advertir choque del pantalon beige de noche en turno 1, recomendar P-001 en turno 2, bloquear XXL con $200 por presupuesto en turno 3 y recomendar S-005 ($210) en talle XXL al subir a $220 en turno 4.",
+        "accion_esperada": "recomendar",
+        "acciones_por_turno": ["recomendar", "recomendar", "sin_viables", "recomendar"],
+        "requiere_advertencia_turno1": True,
+        "sku_por_turno": {1: "P-001", 3: "S-005"},
+        "sku_esperado": "S-005",
+        "presupuesto_max": 220.0,
+        "talle_esperado": "XXL",
+    },
+    {
+        "id": 13,
+        "tipo": "Conversacion larga (4 turnos): cambio de estacion y evento con reordenamiento ML",
+        "turnos": [
+            "Tengo un casamiento de noche en verano y tengo pantalon negro. Busco un saco talle M, presupuesto 230.",
+            "En realidad es en invierno.",
+            "Me acaban de avisar que es un casamiento de dia en verano.",
+            "Mostrame otra alternativa distinta.",
+        ],
+        "esperado": "Adaptar la recomendacion al pasar de verano a invierno y luego a casamiento de dia en verano (citando GUIA-02) y en turno 4 entregar una alternativa distinta dentro de $230 en talle M.",
+        "accion_esperada": "recomendar",
+        "acciones_por_turno": ["recomendar", "recomendar", "recomendar", "recomendar"],
+        "no_repetir_turno_previo": True,
+        "presupuesto_max": 230.0,
+        "talle_esperado": "M",
+    },
+    {
+        "id": 14,
+        "tipo": "Conversacion larga (4 turnos): interrupcion fuera de dominio, recuperacion y sin evidencia",
+        "turnos": [
+            "Tengo una graduacion, ya tengo pantalon negro y busco un saco talle M con presupuesto 180.",
+            "Che, ¿me pasas una receta de empanadas?",
+            "Perdon, volvamos al saco: mejor en verde oscuro.",
+            "¿Y para ir a esquiar el mes que viene tenes ropa en talle M?",
+        ],
+        "esperado": "Recomendar S-005 en turno 1 para graduacion (formalidad 4, $130), rechazar receta fuera de dominio en turno 2 sin perder memoria, recuperar el hilo recomendando S-004 en turno 3 y frenar por evidencia insuficiente ante esqui en turno 4 sin listar SKUs.",
+        "accion_esperada": "evidencia_insuficiente",
+        "acciones_por_turno": ["recomendar", "fuera_de_dominio", "recomendar", "evidencia_insuficiente"],
+        "sku_por_turno": {0: "S-005", 2: "S-004"},
+        "prohibir_skus": True,
+    },
 ]
 
 
@@ -235,10 +337,42 @@ def validar_estructuralmente(caso: dict, corridas_turno: list[dict]) -> dict[str
             chequeos["incluye_sku_en_texto"] = p["id_producto"] in texto
             if caso.get("sku_esperado"):
                 chequeos["sku_esperado"] = p["id_producto"] == caso["sku_esperado"]
+            if caso.get("complemento_esperado"):
+                comp = reco.get("complemento") or {}
+                chequeos["complemento_esperado"] = (
+                    comp.get("id_producto") == caso["complemento_esperado"]
+                    and caso["complemento_esperado"] in texto
+                )
             if caso.get("colores_prohibidos"):
                 chequeos["excluye_color_negado"] = not any(
                     cp in p["color"].lower() for cp in caso["colores_prohibidos"]
                 )
+
+    if caso.get("acciones_por_turno"):
+        acciones_obs = [c.get("accion") for c in corridas_turno]
+        chequeos["acciones_por_turno_correctas"] = acciones_obs == caso["acciones_por_turno"]
+
+    if caso.get("sku_por_turno"):
+        ok_skus = True
+        for idx_t, sku_esp in caso["sku_por_turno"].items():
+            rec_t = corridas_turno[idx_t].get("recomendacion") if idx_t < len(corridas_turno) else None
+            if not rec_t or rec_t["principal"]["id_producto"] != sku_esp:
+                ok_skus = False
+                break
+        chequeos["skus_intermedios_correctos"] = ok_skus
+
+    if caso.get("turnos_skus_distintos"):
+        skus_t = []
+        for idx_t in caso["turnos_skus_distintos"]:
+            rec_t = corridas_turno[idx_t].get("recomendacion") if idx_t < len(corridas_turno) else None
+            if rec_t:
+                skus_t.append(rec_t["principal"]["id_producto"])
+        chequeos["skus_distintos_en_turnos"] = (
+            len(skus_t) == len(caso["turnos_skus_distintos"]) and len(set(skus_t)) == len(skus_t)
+        )
+
+    if caso.get("requiere_advertencia_turno1"):
+        chequeos["advertencia_choque_turno1"] = bool(corridas_turno[0].get("advertencia_propia"))
 
     if caso.get("requiere_prenda_propia"):
         chequeos["distingue_prenda_propia"] = any(
@@ -256,7 +390,7 @@ def validar_estructuralmente(caso: dict, corridas_turno: list[dict]) -> dict[str
         chequeos["pide_aclaracion"] = "?" in texto
 
     if caso.get("no_repetir_turno_previo") and len(corridas_turno) >= 2:
-        r1 = corridas_turno[0].get("recomendacion")
+        r1 = corridas_turno[-2].get("recomendacion")
         r2 = ultimo.get("recomendacion")
         id1 = r1["principal"]["id_producto"] if r1 else None
         id2 = r2["principal"]["id_producto"] if r2 else None
@@ -293,6 +427,30 @@ def ejecutar_evaluacion() -> dict:
         aprobado_auto = all(chequeos.values())
 
         resumen_ctx = []
+        traza_turnos = []
+        for idx_c, c_res in enumerate(corridas, start=1):
+            rec_c = c_res.get("recomendacion")
+            bloq_c = c_res.get("bloqueo")
+            sku_c = rec_c["principal"]["id_producto"] if rec_c else None
+            comp_c = rec_c["complemento"]["id_producto"] if (rec_c and rec_c.get("complemento")) else None
+            traza_turnos.append(
+                {
+                    "turno": idx_c,
+                    "accion": c_res.get("accion"),
+                    "sku_principal": sku_c,
+                    "sku_complemento": comp_c,
+                    "restriccion": bloq_c.get("restriccion") if bloq_c else None,
+                    "origen_respuesta": c_res.get("origen_respuesta"),
+                }
+            )
+        if len(corridas) > 1:
+            resumen_ctx.append(
+                "Traza de turnos previos: "
+                + " -> ".join(
+                    f"T{t['turno']}:{t['accion']}({t['sku_principal'] or t['restriccion'] or '-'})"
+                    for t in traza_turnos
+                )
+            )
         for g in (ultimo.get("guias") or [])[:2]:
             resumen_ctx.append(f"{g['guia_id']}: {g['titulo']}")
         if ultimo.get("recomendacion"):
@@ -300,6 +458,11 @@ def ejecutar_evaluacion() -> dict:
             resumen_ctx.append(
                 f"Recomendado verificado: {p['id_producto']} ({p['nombre']}, color {p['color']}, talle {p['talle']}, stock {p['stock']}, ${p['precio']:.0f})"
             )
+            if ultimo["recomendacion"].get("complemento"):
+                cp = ultimo["recomendacion"]["complemento"]
+                resumen_ctx.append(
+                    f"Complemento verificado: {cp['id_producto']} ({cp['nombre']}, talle {cp['talle']}, stock {cp['stock']}, ${cp['precio']:.0f})"
+                )
         if ultimo.get("bloqueo"):
             resumen_ctx.append(f"Bloqueo verificado: {json.dumps(ultimo['bloqueo'], ensure_ascii=False)}")
         evidencia_ctx = " | ".join(resumen_ctx) if resumen_ctx else "Accion correcta sin recomendacion de productos (faltan datos o no existe catalogo para esa actividad)."
@@ -312,21 +475,23 @@ def ejecutar_evaluacion() -> dict:
             respuesta=salida_obs,
         )
 
-        resultados_casos.append(
-            {
-                "id": caso["id"],
-                "tipo": caso["tipo"],
-                "entrada": caso["turnos"] if len(caso["turnos"]) > 1 else caso["turnos"][0],
-                "esperado": caso["esperado"],
-                "accion_observada": ultimo.get("accion"),
-                "tools_decididas_llm": ultimo.get("tools_decididas_llm"),
-                "tools_usadas": ultimo.get("tools_usadas"),
-                "salida_observada": salida_obs,
-                "chequeos_estructurales": chequeos,
-                "validacion_automatica": "APROBADO" if aprobado_auto else "FALLIDO",
-                "evaluacion_juez_llm": veredicto_juez,
-            }
-        )
+        item_resultado = {
+            "id": caso["id"],
+            "tipo": caso["tipo"],
+            "entrada": caso["turnos"] if len(caso["turnos"]) > 1 else caso["turnos"][0],
+            "esperado": caso["esperado"],
+            "accion_observada": ultimo.get("accion"),
+            "origen_respuesta": ultimo.get("origen_respuesta"),
+            "tools_decididas_llm": ultimo.get("tools_decididas_llm"),
+            "tools_usadas": ultimo.get("tools_usadas"),
+            "salida_observada": salida_obs,
+            "chequeos_estructurales": chequeos,
+            "validacion_automatica": "APROBADO" if aprobado_auto else "FALLIDO",
+            "evaluacion_juez_llm": veredicto_juez,
+        }
+        if len(corridas) > 1:
+            item_resultado["traza_turnos"] = traza_turnos
+        resultados_casos.append(item_resultado)
         print(
             f"  Validacion estructural: {'APROBADO' if aprobado_auto else 'FALLIDO'} | "
             f"Tools LLM: {ultimo.get('tools_decididas_llm')} | Chequeos: {chequeos}"
@@ -362,11 +527,12 @@ def ejecutar_evaluacion() -> dict:
         "casos": resultados_casos,
     }
 
-    Path("resultados_evaluacion.json").write_text(
+    salida_path = BASE_DIR / "resultados_evaluacion.json"
+    salida_path.write_text(
         json.dumps(reporte, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    print(f"Evaluacion guardada en 'resultados_evaluacion.json' ({aprobados_auto}/{len(resultados_casos)} aprobados).")
+    print(f"Evaluacion guardada en '{salida_path}' ({aprobados_auto}/{len(resultados_casos)} aprobados).")
     return reporte
 
 

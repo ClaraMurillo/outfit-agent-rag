@@ -127,3 +127,50 @@ El código ya incorporaba el Caso 8 multi-turno (destrabe de stock + negación d
 
 **Qué hicimos y por qué:**
 Sincronizamos `README.md` con la arquitectura real del grafo en `agent.py`, la tabla completa de 8 casos, las métricas actualizadas de la extensión (20 consultas: `NDCG@3` de `0.6846` en semántica pura vs. `0.9748` en ML + stock, `Kendall Tau = 0.3524`) y la auditoría manual de los veredictos del juez.
+
+---
+
+# Cuarta iteración: endurecimiento de validaciones, cobertura de tests y sincronización final
+
+## 14. Correcciones de bugs en `agent.py`, `tools.py` y `app.py`
+
+**Qué pasaba:**
+Al auditar en detalle el código y las salidas de la tercera iteración detectamos seis detalles técnicos a corregir:
+1. En `nodo_evaluar_decision`, al reutilizar el JSON devuelto por `consultar_inventario`, se validaba `tipo` y `talle` pero no se recalculaban `viable` ni `estado` contra el `presupuesto` real de `preferencias` (si el LLM omitía `presupuesto_maximo`, podían pasar filas por encima del tope).
+2. En `tools.py`, `buscar_fichas_productos` recuperaba `k=6`, dejando siempre afuera uno de los 7 sacos del catálogo (que caía al puntaje por defecto `0.30`).
+3. En `resultados_evaluacion.json`, las salidas generadas por `qwen2.5:1.5b` hablaban en tercera persona (*"El usuario tiene..."*) y filtraban menciones a *"del JSON"* (Caso 7), y `nodo_generar_respuesta` no exigía de forma explícita la presencia del precio del producto principal ni del complemento.
+4. `_diagnosticar_restriccion` no contemplaba los casos en que ya se agotaron todas las alternativas viables (`excluidos`) o se descartaron todos los colores disponibles (`colores_evitar`), cayendo en un mensaje incorrecto de falta de stock.
+5. En `nodo_extraer`, los patrones solo capturaban una prenda propia con color de una palabra, no cubrían variantes como *"en L"*, *"uso M"*, *"no más de 180"* o decimales como `200.0`, y no aprovechaban el resto de los campos validados de `PedidoExtraido`.
+6. En `app.py`, el formateo de `precio_promedio_minimo` en la tabla de *fairness* no estaba protegido ante un eventual valor `None`.
+
+**Qué hicimos y por qué:**
+- Recalculamos `viable` y `estado` contra `presupuesto` de `prefs` al reutilizar `ToolMessage` de `consultar_inventario` y ordenamos el complemento por puntaje ML.
+- Elevamos `k=10` en `buscar_fichas_productos` para cubrir todas las prendas de cada categoría.
+- Endurecimos `_validar_salida_rigurosa` (bloqueando `"json"` y `"el usuario"`), reescribimos los prompts en segunda persona sin mencionar `"JSON"`, y sumamos chequeos obligatorios de precio principal y complemento en `nodo_generar_respuesta`.
+- Agregamos los diagnósticos `sin_mas_alternativas` y `color_descartado` en `_diagnosticar_restriccion` y `_texto_respaldo_bloqueo`.
+- Ampliamos `_normalizar_texto_basico` y `nodo_extraer` (múltiples prendas propias con colores compuestos, variantes de talle/presupuesto, limpieza de `excluidos` al cambiar la búsqueda y uso verificado de `PedidoExtraido`).
+- Ampliamos `tests/test_sistema.py` de 8 a **14 tests unitarios** cubriendo todos estos escenarios (`14 passed` con `pytest`).
+
+## 15. Explicación real de guías, respuestas cortas en turno 2, trazabilidad y robustez en Streamlit
+
+**Qué pasaba:**
+- `_texto_respaldo_recomendacion` recortaba `guias[0]["texto"].split(".")[0]`, que al comenzar el documento con `"{titulo}. {texto}"` devolvía solo el título de la guía en lugar de explicar por qué la combinación responde al evento.
+- Al responder de forma breve en un segundo turno tras `"Dato faltante"` (por ejemplo *"Casamiento de noche, saco, M, 200"* o *"tengo 200"*), el normalizador perdía talle y presupuesto.
+- No quedaba registrado en el estado si la redacción final había salido del LLM o del respaldo determinista, ni si Ollama estaba caído en Streamlit; y `evaluacion.py`/`analisis_extension.py` guardaban sus JSON relativos al directorio actual en lugar del directorio del repositorio.
+
+**Qué hicimos y por qué:**
+- Agregamos `_extracto_explicacion_guia` para quitar el título inicial y extraer la regla explicativa completa de la guía, y pasamos los hechos al LLM en lenguaje natural (sin JSON crudo), flexibilizando las verificaciones de formato sin resignar seguridad contra alucinaciones.
+- Sumamos el modo `esperando_datos` en `_normalizar_texto_basico` para interpretar respuestas cortas en el turno 2 y agregamos `origen_respuesta` (`llm` / `respaldo_determinista` / `regla_flujo`) y `llm_disponible` al estado del grafo, al JSON de evaluación y al panel de Streamlit.
+- Agregamos validaciones amigables en `app.py` (aviso si falta correr `init_db.py` o si Ollama no responde) y rutas basadas en `BASE_DIR = Path(__file__).resolve().parent` en `evaluacion.py` y `analisis_extension.py`.
+
+## 16. Sincronización final de `.env.example`, resultados JSON y `README.md`
+
+**Qué pasaba:**
+`.env.example` todavía no incluía `OLLAMA_JUDGE_MODEL`, `README.md` conservaba dos enlaces rotos con URLs de búsqueda de Google y su tabla del benchmark correspondía a una corrida previa con `qwen2.5:3b` único en lugar del esquema `qwen2.5:1.5b` + juez `qwen2.5:3b`.
+
+**Qué hicimos y por qué:**
+- Actualizamos `.env.example` con `OLLAMA_MODEL=qwen2.5:1.5b` y `OLLAMA_JUDGE_MODEL=qwen2.5:3b`.
+- Ampliamos `evaluacion.py` de 8 a **14 casos** incorporando 6 escenarios de conversación larga (4 a 5 turnos cada uno: dato faltante hasta complemento, agotamiento de alternativas con colores negados, negociación progresiva en vestidos, choque de prenda propia + fairness XXL, reordenamiento ML por cambio de estación/evento, e interrupción fuera de dominio con recuperación del hilo), con trazas `traza_turnos` y validaciones automáticas turno por turno (`test_flujos_conversacion_larga_casos_9_a_14` y `test_otra_alternativa_con_color_unico_informa_sin_mas_en_color`, llevando la suite a **16/16 tests** en verde).
+- Agregamos el diagnóstico `sin_mas_en_color` para cuando el usuario pide otra alternativa teniendo fijado un color con un único SKU en catálogo (como `S-004` en verde oscuro), eliminamos el monto duplicado (`$220 o $220`) en `_texto_respaldo_bloqueo` y condicionamos la mención de advertencias en el prompt para evitar cierres como *"No hay notas de inventario"*.
+- Re-ejecutamos `analisis_extension.py` y `evaluacion.py`, obteniendo **14/14 aprobados** tanto en validación estructural como en el juez `qwen2.5:3b` (`acuerdo = 1.0`, con respuestas redactadas directamente por `1.5b` en Caso 4, Caso 8 T1, Caso 9 T4 y Caso 10 T2).
+- Corregimos los enlaces de `README.md`, sumamos los 6 guiones de demo multi-turno y sincronizamos la tabla de los 14 casos y la auditoría manual del juez (Caso 11) con `resultados_evaluacion.json` y `resultados_extension.json`.
