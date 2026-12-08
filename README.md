@@ -25,9 +25,11 @@ Prueba de concepto en Python de un asistente conversacional de vestuario que com
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
+
+> **Nota en Windows:** si PowerShell bloquea `Activate.ps1` (*Execution Policy*), ejecutar primero `Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass` (o abrir una terminal `cmd` y usar `.venv\Scripts\activate.bat`). Si Windows Control de Aplicaciones bloquea ejecutables dentro de OneDrive, conviene clonar el repositorio en una ruta local (por ejemplo `C:\dev\outfit-agent-rag`) y usar `python -m pip`, `python -m streamlit` y `python -m pytest`.
 
 Descargar los modelos en Ollama:
 
@@ -47,7 +49,7 @@ python init_db.py
 ## Uso de la interfaz (Streamlit)
 
 ```powershell
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
 Abrir **`http://localhost:8501`** en el navegador. La interfaz incluye barra lateral con contexto retenido + 5 casos rápidos y 4 pestañas (**Chat**, **Recomendación Verificable**, **Ranking, Explicabilidad y Fairness** y **Estado { }**).
