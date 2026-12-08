@@ -156,6 +156,6 @@ Al revisar a fondo el código y probar conversaciones más largas en Streamlit a
 Queríamos probar conversaciones de 4 y 5 turnos seguidos donde el usuario cambia preferencias, suma complementos, agota opciones o se va de tema y vuelve, y separar el informe técnico completo del `README.md` del repositorio.
 
 **Qué hicimos y por qué:**
-- Sumamos 6 escenarios largos en `evaluacion.py` (llevando el benchmark de 8 a **14 casos**) con registro de `traza_turnos` y chequeos turno por turno, y ampliamos `tests/test_sistema.py` a **16 tests** (`16 passed` con `pytest`).
+- Sumamos 6 escenarios largos en `evaluacion.py` (llevando el benchmark de 8 a **14 casos**) con registro de `traza_turnos` y chequeos turno por turno, protegimos la inicialización perezosa de ChromaDB/embeddings en `tools.py` con `threading.RLock` para evitar errores de concurrencia cuando `ToolNode` invoca varias tools RAG en paralelo en frío, y ampliamos `tests/test_sistema.py` a **17 tests** (`17 passed` con `pytest`).
 - Corrimos `analisis_extension.py` y `evaluacion.py` completos con Ollama (`qwen2.5:1.5b` + juez `qwen2.5:3b`), logrando **14/14 casos aprobados** (100% estructural y 100% de acuerdo con el juez).
 - Armamos `INFORME.md` con todo el desarrollo técnico, el detalle de los tests, los resultados y 5 capturas reales de Streamlit recorriendo el Caso 9 (`docs/capturas/`), y dejamos `README.md` acotado a instalación, uso rápido y comandos de validación.

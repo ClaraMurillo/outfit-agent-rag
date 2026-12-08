@@ -42,7 +42,7 @@ A partir de estas observaciones, y tomando como referencia la escala de agencia 
 | Inventario estructurado | `SQLite` (`sqlite3`) | Guarda en `data/catalogo.db` las 58 variantes exactas por talle, precio y stock. |
 | Machine Learning y equidad | `scikit-learn` + `Fairlearn` | Entrena `LogisticRegression` con `StandardScaler`, calcula importancia global/local y mide disparidades por grupo de talle con `MetricFrame`. |
 | Interfaz web | `Streamlit` | Presenta el chat y tres pestañas de inspección (recomendación verificable, ranking/explicabilidad/*fairness* y estado JSON). |
-| Pruebas y validación | `pytest`, `evaluacion.py`, `analisis_extension.py` | Corre 16 tests automáticos, 14 casos conversacionales con juez LLM y 20 escenarios de ranking. |
+| Pruebas y validación | `pytest`, `evaluacion.py`, `analisis_extension.py` | Corre 17 tests automáticos, 14 casos conversacionales con juez LLM y 20 escenarios de ranking. |
 
 Se descartó el uso de **`DeepAgents`** porque el flujo de asesoramiento sobre un catálogo cerrado tiene pasos bien definidos (extraer datos, consultar guías/fichas, verificar SQLite, puntuar con ML y validar la respuesta). No se requiere planificación abierta de subtareas ni delegación entre subagentes autónomos, que sobre modelos locales de 1.5B–3B solo agregarían tiempo de respuesta e inestabilidad.
 
@@ -157,15 +157,15 @@ python evaluacion.py
 ---
 ## 5. Tests y casos de evaluación planteados
 
-La validación se organizó en dos bloques complementarios: **16 tests rápidos con `pytest`** (para verificar la lógica y evitar regresiones al modificar código) y un **benchmark de 14 casos en `evaluacion.py`** corrido sobre Ollama con un evaluador *LLM-as-a-judge*. Todos los archivos de evidencia quedaron guardados en el repositorio (`tests/test_sistema.py`, `evaluacion.py`, `resultados_evaluacion.json`, `analisis_extension.py`, `resultados_extension.json` y `data/metricas_ml.json`).
+La validación se organizó en dos bloques complementarios: **17 tests rápidos con `pytest`** (para verificar la lógica y evitar regresiones al modificar código) y un **benchmark de 14 casos en `evaluacion.py`** corrido sobre Ollama con un evaluador *LLM-as-a-judge*. Todos los archivos de evidencia quedaron guardados en el repositorio (`tests/test_sistema.py`, `evaluacion.py`, `resultados_evaluacion.json`, `analisis_extension.py`, `resultados_extension.json` y `data/metricas_ml.json`).
 
-### 5.1 Suite de 16 tests automáticos (`tests/test_sistema.py`)
+### 5.1 Suite de 17 tests automáticos (`tests/test_sistema.py`)
 
 Estas pruebas se ejecutan sin depender de Ollama y tienen una duración aproximada de 15 a 25 segundos (`pytest -v`):
 
 | Área probada | Tests incluidos | Qué comprueban |
 | :--- | :--- | :--- |
-| RAG y umbral | `test_umbral_rag_filtra_consulta_esqui`, `test_rag_recupera_guia_casamiento_noche`, `test_buscar_fichas_productos_cubre_todos_los_sacos` | Filtran consultas fuera de tema (`< 0.50`), recuperan `GUIA-01`/`GUIA-04` (`>= 0.50`) y verifican que `buscar_fichas_productos` (`k=10`) cubra los 7 sacos (`S-001`..`S-007`). |
+| RAG, umbral y concurrencia | `test_umbral_rag_filtra_consulta_esqui`, `test_rag_recupera_guia_casamiento_noche`, `test_buscar_fichas_productos_cubre_todos_los_sacos`, `test_tools_rag_son_seguras_en_llamadas_paralelas_en_frio` | Filtran consultas fuera de tema (`< 0.50`), recuperan `GUIA-01`/`GUIA-04` (`>= 0.50`), verifican que `buscar_fichas_productos` (`k=10`) cubra los 7 sacos (`S-001`..`S-007`) y comprueban la inicialización concurrente segura de ChromaDB ante llamadas paralelas de `ToolNode` (`threading.RLock`). |
 | SQLite y presupuesto | `test_sqlite_distingue_agotado_y_viable`, `test_revalidacion_presupuesto_al_reutilizar_tool_inventario` | Distinguen `S-001` agotado en `L` vs. viable en `M`, y comprueban que `nodo_evaluar_decision` recalcula el presupuesto real (`$100`) aunque un `ToolMessage` haya venido con `presupuesto_maximo=0`. |
 | Modelo ML | `test_modelo_ml_asigna_mayor_puntaje_a_opcion_compatible` | Verifican que `S-001` (noche formal) saque mayor `compat_score` que `S-007` (beige informal) y devuelva los aportes por variable. |
 | Extracción y texto de guías | `test_normalizador_extrae_prenda_propia_talle_y_presupuesto`, `test_normalizador_detecta_negacion_color_y_liberacion`, `test_normalizador_multiples_prendas_y_variantes_talle_presupuesto`, `test_normalizador_respuestas_cortas_en_turno_2`, `test_advertencia_choque_prenda_propia_beige_de_noche`, `test_extracto_guia_omite_solo_titulo_y_conserva_explicacion` | Prueban prendas propias múltiples con colores compuestos (`pantalon azul marino`), variantes de talle (`en L`, `uso M`) y presupuesto (`no mas de 180`, `200.0`, `tengo 180`), respuestas cortas en turno 2, negación/liberación de color, advertencia por pantalón beige de noche y recorte correcto del cuerpo de las guías. |
@@ -234,7 +234,7 @@ Sobre 8 consultas de guías y 3 consultas fuera de dominio:
 
 ### 7.2 Resultados del benchmark de 14 casos (`resultados_evaluacion.json`)
 
-- **`pytest -v`:** **`16 / 16` aprobados**.
+- **`pytest -v`:** **`17 / 17` aprobados**.
 - **Validación estructural:** **`14 / 14` aprobados (`100%`)**.
 - **Acuerdo juez `qwen2.5:3b` vs. estructural:** **`100%` (`14 / 14` aprobados)**.
 
@@ -322,6 +322,6 @@ La brecha entre ambos grupos es de **`0.75`**. La diferencia observada no se ori
 
 El desarrollo permitió demostrar la viabilidad de integrar agentes con LLMs locales, RAG, bases de datos estructuradas y Machine Learning en una misma aplicación verificable:
 
-- Pasar de un loop ReAct abierto a un grafo controlado en LangGraph resolvió los fallos principales de la primera iteración (recomendaciones sin evidencia, respuestas sin pedir datos faltantes y pérdida de contexto entre turnos), logrando **`16/16` tests** y **`14/14` casos** aprobados con verificación real de stock, talle, presupuesto y citas `[GUIA-XX]`.
+- Pasar de un loop ReAct abierto a un grafo controlado en LangGraph resolvió los fallos principales de la primera iteración (recomendaciones sin evidencia, respuestas sin pedir datos faltantes y pérdida de contexto entre turnos), logrando **`17/17` tests** y **`14/14` casos** aprobados con verificación real de stock, talle, presupuesto y citas `[GUIA-XX]`.
 - Incorporar el clasificador `LogisticRegression` sobre el filtro de SQLite mejoró el ranking frente a la búsqueda semántica pura (`NDCG@3` de `0.6846` a `0.9748` y 1.º candidato viable del `80%` al `100%`), y permitió explicar tanto a nivel global como local por qué se prioriza una prenda sobre otra.
 - La incorporación de evaluación automática, un juez LLM complementado con auditoría manual y un análisis de *fairness* mediante `Fairlearn` permitió identificar limitaciones que no aparecen mirando solo el chat: la fragilidad de jueces LLM chicos en conversaciones largas y el impacto directo del desbalance de stock en talles grandes (`XL-XXL`).

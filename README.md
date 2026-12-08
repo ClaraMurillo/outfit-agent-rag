@@ -69,7 +69,7 @@ Abrir **`http://localhost:8501`** en el navegador. La interfaz incluye barra lat
 ## Validación y pruebas
 
 ```powershell
-# 16 tests unitarios y de integracion (RAG, SQLite, ML, validaciones y flujos multi-turno)
+# 17 tests unitarios y de integracion (RAG, SQLite, ML, validaciones, concurrencia y flujos multi-turno)
 pytest -v
 
 # Comparacion de rankings (NDCG@3 / Kendall Tau), explicabilidad y fairness (20 escenarios)
@@ -80,7 +80,7 @@ python evaluacion.py
 ```
 
 **Resumen de resultados vigentes** (análisis completo en [INFORME.md](INFORME.md)):
-- **Tests automáticos:** `16/16` aprobados (`pytest`).
+- **Tests automáticos:** `17/17` aprobados (`pytest`).
 - **Benchmark conversacional:** `14/14` aprobados en validación estructural y `100%` de acuerdo con el juez `qwen2.5:3b` (`Recall@3 = 1.00`, `MRR@3 = 0.9375`).
 - **Extensión ML y Fairness:** `NDCG@3` sube de `0.6846` (RAG puro) a `0.9748` (ML + stock, `100%` top-1 viable); brecha de cobertura por talle `0.75` (`100%` en `S-M-L` vs. `25%` en `XL-XXL`).
 
@@ -97,7 +97,7 @@ python evaluacion.py
 ├── app.py                      # Interfaz web en Streamlit (4 pestanas + casos rapidos)
 ├── evaluacion.py               # Benchmark de 14 casos, metricas RAG y LLM-as-a-judge
 ├── analisis_extension.py       # Rankings (NDCG@3, Kendall Tau), explicabilidad y fairness
-├── tests/test_sistema.py       # Suite de 16 tests automáticos con pytest
+├── tests/test_sistema.py       # Suite de 17 tests automáticos con pytest
 ├── resultados_evaluacion.json  # Evidencias y trazas turno a turno del benchmark (14 casos)
 ├── resultados_extension.json   # Evidencias de rankings, explicabilidad y fairness
 ├── INFORME.md                  # Informe tecnico completo con capturas y conclusiones

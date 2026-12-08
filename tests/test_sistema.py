@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import sys
 import uuid
@@ -20,7 +21,8 @@ from agent import (
 )
 from evaluacion import CASOS_BENCHMARK, validar_estructuralmente
 from modelo_ml import puntuar_candidato
-from tools import buscar_fichas_productos, consultar_sqlite, recuperar_guias
+import tools as tools_mod
+from tools import buscar_estilo, buscar_fichas_productos, consultar_sqlite, recuperar_guias
 
 
 def test_umbral_rag_filtra_consulta_esqui():
@@ -281,3 +283,16 @@ def test_otra_alternativa_con_color_unico_informa_sin_mas_en_color(monkeypatch):
     )
     assert destrabe["accion"] == "recomendar"
     assert destrabe["recomendacion"]["principal"]["id_producto"] == "S-001"
+
+
+def test_tools_rag_son_seguras_en_llamadas_paralelas_en_frio():
+    tools_mod._VECTORSTORES_CACHE.clear()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_estilo = pool.submit(buscar_estilo.invoke, {"query": "casamiento de noche"})
+        f_fichas = pool.submit(
+            buscar_fichas_productos.invoke, {"query": "saco noche", "tipo_prenda": "saco"}
+        )
+        res_estilo = f_estilo.result()
+        res_fichas = f_fichas.result()
+    assert "GUIA-" in res_estilo
+    assert len(json.loads(res_fichas)) == 7

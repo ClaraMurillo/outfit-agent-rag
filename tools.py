@@ -1,7 +1,7 @@
 import json
 import os
 import sqlite3
-from functools import lru_cache
+import threading
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -18,10 +18,17 @@ CHROMA_DIR = DATA_DIR / "chroma_db"
 EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 RAG_MIN_SIMILARITY = float(os.getenv("RAG_MIN_SIMILARITY", "0.50"))
 
+_INIT_LOCK = threading.RLock()
+_EMBEDDINGS_CACHE: HuggingFaceEmbeddings | None = None
+_VECTORSTORES_CACHE: dict[str, Chroma] = {}
 
-@lru_cache(maxsize=1)
+
 def _get_embeddings() -> HuggingFaceEmbeddings:
-    return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
+    global _EMBEDDINGS_CACHE
+    with _INIT_LOCK:
+        if _EMBEDDINGS_CACHE is None:
+            _EMBEDDINGS_CACHE = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
+        return _EMBEDDINGS_CACHE
 
 
 def _verificar_inicializacion() -> None:
@@ -31,15 +38,17 @@ def _verificar_inicializacion() -> None:
         )
 
 
-@lru_cache(maxsize=2)
 def _get_vectorstore(collection_name: str) -> Chroma:
     _verificar_inicializacion()
-    return Chroma(
-        collection_name=collection_name,
-        embedding_function=_get_embeddings(),
-        persist_directory=str(CHROMA_DIR),
-        collection_metadata={"hnsw:space": "cosine"},
-    )
+    with _INIT_LOCK:
+        if collection_name not in _VECTORSTORES_CACHE:
+            _VECTORSTORES_CACHE[collection_name] = Chroma(
+                collection_name=collection_name,
+                embedding_function=_get_embeddings(),
+                persist_directory=str(CHROMA_DIR),
+                collection_metadata={"hnsw:space": "cosine"},
+            )
+        return _VECTORSTORES_CACHE[collection_name]
 
 
 def recuperar_guias(consulta: str, k: int = 3, umbral: float | None = None) -> tuple[list[dict], float]:
